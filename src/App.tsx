@@ -30,6 +30,14 @@ function App() {
   const [historyError, setHistoryError] = useState<string | null>(null)
   const [historySearch, setHistorySearch] = useState('')
   const [historyStatus, setHistoryStatus] = useState<'all' | 'completed' | 'failed'>('all')
+  const exportHistory = () => {
+    if (history.length === 0) return
+    const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`
+    const rows = [['文件名', '状态', '类型', '大小（字节）', '审核时间'], ...history.map(item => [item.originalFilename, item.status === 'completed' ? '已完成' : '失败', item.mediaType, item.fileSize, new Date(item.createdAt).toLocaleString()])]
+    const blob = new Blob(['\uFEFF' + rows.map(row => row.map(escape).join(',')).join('\n')], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a'); link.href = url; link.download = `packcheck-history-${new Date().toISOString().slice(0, 10)}.csv`; link.click(); URL.revokeObjectURL(url)
+  }
 
   useEffect(() => {
     if (isServerAuditMode) {
@@ -220,6 +228,7 @@ function App() {
                 className="clear-btn"
                 onClick={() => fetchServerHistory().then(result => setHistory(result.items)).catch(error => setHistoryError(error instanceof Error ? error.message : '历史记录加载失败'))}
               >刷新</button>
+              <button className="clear-btn" onClick={exportHistory} disabled={history.length === 0}>导出 CSV</button>
             </div>
             <div className="history-filters">
               <input value={historySearch} onChange={e => setHistorySearch(e.target.value)} placeholder="按文件名搜索" />
