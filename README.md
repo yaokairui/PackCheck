@@ -81,7 +81,7 @@ VITE_AUDIT_MODE=server VITE_API_URL=http://localhost:4310 npm run dev
 
 `imageBase64` 必须是非空、合法且不超过 10 MiB 的 base64 字符串；整个 JSON 请求体限制为 12 MiB。当前允许 `image/png`、`image/jpeg`、`image/jpg`、`image/webp` 和 `image/gif`。成功和失败均返回现有 `{success,data,error}` 形状。API 会使用环境变量 `AI_BASE_URL`、`AI_MODEL`、`AI_API_KEY` 及可选的 `AI_CUSTOM_INSTRUCTIONS`，并复用项目内置审核规则与结果解析。legacy gateway 仍保留，供非 server 模式的明确开发回退使用。
 
-server 模式下，每次审核会在 PostgreSQL 中保存一条共享历史（一个请求对应一个 batch/item），包括文件名、类型、大小、状态、审核结果和错误信息；失败请求也会被记录。`GET /api/audits?page=1&pageSize=20` 返回历史列表，`GET /api/audits/:id` 返回详情，客户端的“共享审核历史”区域可刷新、查看详情。内部试用阶段使用 `.env` 中固定的 `INTERNAL_ORGANIZATION_ID` 和 `INTERNAL_USER_ID`，由迁移自动建立内部组织/用户，尚未接入登录鉴权；原始图片暂不保存，仅保存审核结果和元数据。不要把当前 API 直接暴露到公网。
+server 模式下，每次审核会在 PostgreSQL 中保存一条共享历史（一个请求对应一个 batch/item），包括文件名、类型、大小、状态、审核结果和错误信息；失败请求也会被记录。`GET /api/audits?page=1&pageSize=20&search=文件名&status=completed` 返回历史列表，`GET /api/audits/:id` 返回详情，客户端的“共享审核历史”区域可刷新、按文件名搜索并按状态筛选。内部试用阶段使用 `.env` 中固定的 `INTERNAL_ORGANIZATION_ID` 和 `INTERNAL_USER_ID`，由迁移自动建立内部组织/用户，尚未接入登录鉴权；原始图片暂不保存，仅保存审核结果和元数据。不要把当前 API 直接暴露到公网。
 
 ## 使用说明
 

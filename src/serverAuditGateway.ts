@@ -70,8 +70,12 @@ export async function fetchServerHistory(
   baseUrl = configuredApiUrl(),
   page = 1,
   pageSize = 20,
+  filters: { search?: string; status?: 'completed' | 'failed' } = {},
 ): Promise<ServerHistoryList> {
-  const response = await fetch(`${historyApiUrl(baseUrl)}?page=${page}&pageSize=${pageSize}`)
+  const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+  if (filters.search) params.set('search', filters.search)
+  if (filters.status) params.set('status', filters.status)
+  const response = await fetch(`${historyApiUrl(baseUrl)}?${params.toString()}`)
   const payload = await response.json() as { success?: boolean; data?: ServerHistoryList; error?: string }
   if (!response.ok || !payload.success || !payload.data) {
     throw new Error(payload.error || `历史记录加载失败 (${response.status})`)

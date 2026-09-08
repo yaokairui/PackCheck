@@ -122,6 +122,62 @@ test('persists successful audits and serves shared history routes', async () => 
   }
 })
 
+test('passes safe history search and status filters to the history store', async () => {
+  let received: unknown
+  const app = await createApp({
+    checkDatabase: async () => true,
+    history: {
+      record: async () => ({ id: 'item-1', batchId: 'batch-1' }),
+      list: async options => {
+        received = options
+        return { items: [], total: 0, ...options }
+      },
+      get: async () => null,
+    },
+  })
+
+  try {
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/audits?page=2&pageSize=10&search=box%20%25%27%20name&status=failed',
+    })
+
+    strictEqual(response.statusCode, 200)
+    deepStrictEqual(received, {
+      page: 2,
+      pageSize: 10,
+      search: "box %' name",
+      status: 'failed',
+    })
+  } finally {
+    await app.close()
+  }
+})
+
+test('rejects invalid history status and oversized search values', async () => {
+  const app = await createApp({
+    checkDatabase: async () => true,
+    history: {
+      record: async () => ({ id: 'item-1', batchId: 'batch-1' }),
+      list: async options => ({ items: [], total: 0, ...options }),
+      get: async () => null,
+    },
+  })
+
+  try {
+    const invalidStatus = await app.inject({ method: 'GET', url: '/api/audits?status=processing' })
+    const oversizedSearch = await app.inject({
+      method: 'GET',
+      url: `/api/audits?search=${'a'.repeat(101)}`,
+    })
+
+    strictEqual(invalidStatus.statusCode, 400)
+    strictEqual(oversizedSearch.statusCode, 400)
+  } finally {
+    await app.close()
+  }
+})
+
 test('rejects an audit request with missing image input', async () => {
   let called = false
   const app = await createApp({

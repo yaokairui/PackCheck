@@ -31,9 +31,18 @@ export interface AuditHistoryList {
   pageSize: number
 }
 
+export type AuditHistoryStatusFilter = 'all' | 'completed' | 'failed'
+
+export interface AuditHistoryListOptions {
+  page: number
+  pageSize: number
+  search?: string
+  status?: AuditHistoryStatusFilter
+}
+
 export interface AuditHistoryStore {
   record(input: AuditHistoryInput): Promise<{ id: string; batchId: string }>
-  list(options: { page: number; pageSize: number }): Promise<AuditHistoryList>
+  list(options: AuditHistoryListOptions): Promise<AuditHistoryList>
   get(id: string): Promise<AuditHistoryItem | null>
 }
 
@@ -113,20 +122,33 @@ export function createPgAuditHistoryStore(
       }
     },
 
-    async list({ page, pageSize }) {
+    async list({ page, pageSize, search, status = 'all' }) {
       const offset = (page - 1) * pageSize
+      const where: string[] = ['organization_id = $1']
+      const filterValues: unknown[] = [context.organizationId]
+
+      if (search) {
+        filterValues.push(search)
+        where.push(`strpos(LOWER(original_filename), LOWER($${filterValues.length})) > 0`)
+      }
+      if (status !== 'all') {
+        filterValues.push(status)
+        where.push(`status = $${filterValues.length}`)
+      }
+
+      const whereClause = where.join(' AND ')
       const [countResult, itemResult] = await Promise.all([
         pool.query<{ count: string }>(
-          'SELECT COUNT(*)::text AS count FROM audit_items WHERE organization_id = $1',
-          [context.organizationId],
+          `SELECT COUNT(*)::text AS count FROM audit_items WHERE ${whereClause}`,
+          filterValues,
         ),
         pool.query(
           `SELECT id, batch_id, original_filename, media_type, file_size, status, result, error_message, created_at
            FROM audit_items
-           WHERE organization_id = $1
+           WHERE ${whereClause}
            ORDER BY created_at DESC
-           LIMIT $2 OFFSET $3`,
-          [context.organizationId, pageSize, offset],
+           LIMIT $${filterValues.length + 1} OFFSET $${filterValues.length + 2}`,
+          [...filterValues, pageSize, offset],
         ),
       ])
       return {
@@ -149,4 +171,3 @@ export function createPgAuditHistoryStore(
     },
   }
 }
-

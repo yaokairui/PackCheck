@@ -28,6 +28,8 @@ function App() {
   const [history, setHistory] = useState<ServerHistoryItem[]>([])
   const [historyDetail, setHistoryDetail] = useState<ServerHistoryItem | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
+  const [historySearch, setHistorySearch] = useState('')
+  const [historyStatus, setHistoryStatus] = useState<'all' | 'completed' | 'failed'>('all')
 
   useEffect(() => {
     if (isServerAuditMode) {
@@ -47,10 +49,10 @@ function App() {
 
   useEffect(() => {
     if (!isServerAuditMode) return
-    fetchServerHistory()
+    fetchServerHistory('', 1, 20, { search: historySearch, status: historyStatus === 'all' ? undefined : historyStatus })
       .then(result => setHistory(result.items))
       .catch(error => setHistoryError(error instanceof Error ? error.message : '历史记录加载失败'))
-  }, [])
+  }, [historySearch, historyStatus])
 
   const handleSaveConfig = (config: APIConfig) => {
     if (isServerAuditMode) return
@@ -218,6 +220,14 @@ function App() {
                 className="clear-btn"
                 onClick={() => fetchServerHistory().then(result => setHistory(result.items)).catch(error => setHistoryError(error instanceof Error ? error.message : '历史记录加载失败'))}
               >刷新</button>
+            </div>
+            <div className="history-filters">
+              <input value={historySearch} onChange={e => setHistorySearch(e.target.value)} placeholder="按文件名搜索" />
+              <select value={historyStatus} onChange={e => setHistoryStatus(e.target.value as typeof historyStatus)}>
+                <option value="all">全部状态</option>
+                <option value="completed">已完成</option>
+                <option value="failed">失败</option>
+              </select>
             </div>
             {historyError && <div className="error-box">{historyError}</div>}
             {history.length === 0 && !historyError && <p className="history-empty">暂无共享审核记录</p>}

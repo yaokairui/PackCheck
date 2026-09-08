@@ -1,7 +1,7 @@
 import Fastify, { type FastifyInstance } from 'fastify'
 
 import type { ServerAuditInput, ServerAuditResponse } from './auditService.ts'
-import type { AuditHistoryStore } from './auditHistory.ts'
+import type { AuditHistoryListOptions, AuditHistoryStatusFilter, AuditHistoryStore } from './auditHistory.ts'
 
 const MAX_IMAGE_BASE64_LENGTH = 10 * 1024 * 1024
 const MAX_BODY_LENGTH = 12 * 1024 * 1024
@@ -101,13 +101,26 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
 
   app.get('/api/audits', async (request, reply) => {
     if (!deps.history) return reply.code(503).send({ success: false, error: 'Audit history unavailable' })
-    const query = request.query as { page?: string; pageSize?: string }
+    const query = request.query as Record<string, unknown>
     const page = Number(query.page ?? '1')
     const pageSize = Number(query.pageSize ?? '20')
     if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
       return reply.code(400).send({ success: false, error: 'Invalid pagination' })
     }
-    return reply.code(200).send({ success: true, data: await deps.history.list({ page, pageSize }) })
+    if (query.search !== undefined && typeof query.search !== 'string') {
+      return reply.code(400).send({ success: false, error: 'Invalid history filters' })
+    }
+    if (query.status !== undefined && typeof query.status !== 'string') {
+      return reply.code(400).send({ success: false, error: 'Invalid history filters' })
+    }
+    const search = typeof query.search === 'string' ? query.search.trim() : ''
+    const status = (typeof query.status === 'string' ? query.status : 'all') as AuditHistoryStatusFilter
+    if (search.length > 100 || !['all', 'completed', 'failed'].includes(status)) {
+      return reply.code(400).send({ success: false, error: 'Invalid history filters' })
+    }
+    const options: AuditHistoryListOptions = { page, pageSize, status }
+    if (search) options.search = search
+    return reply.code(200).send({ success: true, data: await deps.history.list(options) })
   })
 
   app.get('/api/audits/:id', async (request, reply) => {

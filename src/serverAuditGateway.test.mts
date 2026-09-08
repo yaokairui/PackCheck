@@ -2,7 +2,7 @@ import { deepStrictEqual, strictEqual } from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 
-import { createServerAuditGateway } from './serverAuditGateway.ts'
+import { createServerAuditGateway, fetchServerHistory } from './serverAuditGateway.ts'
 
 test('posts only the audit image input to the PackCheck API', async () => {
   const originalFetch = globalThis.fetch
@@ -47,6 +47,28 @@ test('preserves a server fallback result for the application parser', async () =
 
     strictEqual(response.success, true)
     strictEqual((response.data as { fallbackText?: string }).fallbackText, '建议补充适用人群说明。')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('encodes history search and status filters in the shared history request', async () => {
+  const originalFetch = globalThis.fetch
+  let requestUrl = ''
+  globalThis.fetch = async input => {
+    requestUrl = String(input)
+    return new Response(JSON.stringify({
+      success: true,
+      data: { items: [], total: 0, page: 1, pageSize: 20 },
+    }), { status: 200 })
+  }
+
+  try {
+    await fetchServerHistory('https://packcheck.example', 1, 20, { search: "box %' name", status: 'failed' })
+    strictEqual(
+      requestUrl,
+      'https://packcheck.example/api/audits?page=1&pageSize=20&search=box+%25%27+name&status=failed',
+    )
   } finally {
     globalThis.fetch = originalFetch
   }
