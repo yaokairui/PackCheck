@@ -23,6 +23,9 @@
   ],
   "author": "",
   "license": "MIT",
+  "workspaces": [
+    "apps/api"
+  ],
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/pg": "^8.23.1",
