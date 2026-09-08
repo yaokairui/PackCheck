@@ -86,3 +86,15 @@ test('builds the server prompt from the shared enabled rules', async () => {
   strictEqual(prompt.includes('必须出现'), true)
   strictEqual(prompt.includes('绝不能出现'), false)
 })
+
+test('does not call the AI provider when shared rules cannot be loaded', async () => {
+  let called = false
+  const service = createOpenAiAuditService(config, async () => {
+    called = true
+    return new Response('{}', { status: 200 })
+  }, async () => { throw new Error('database unavailable') })
+
+  const response = await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' })
+  deepStrictEqual(response, { success: false, error: 'Shared rules are unavailable' })
+  strictEqual(called, false)
+})

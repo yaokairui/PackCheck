@@ -23,6 +23,7 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
   const [serverRules, setServerRules] = useState<ServerRule[]>([])
   const [serverRulesLoading, setServerRulesLoading] = useState(serverMode)
   const [serverRulesSaving, setServerRulesSaving] = useState(false)
+  const [serverRulesLoaded, setServerRulesLoaded] = useState(!serverMode)
   const [transferStatus, setTransferStatus] = useState<{
     kind: 'success' | 'error'
     message: string
@@ -37,6 +38,7 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
         if (!active) return
         setServerRules(rules)
         setConfig(current => ({ ...current, rules }))
+        setServerRulesLoaded(true)
       })
       .catch(error => {
         if (!active) return
@@ -54,6 +56,10 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
   const handleSave = async () => {
     if (serverMode) {
       if (serverRulesLoading) return
+      if (!serverRulesLoaded) {
+        setTransferStatus({ kind: 'error', message: '共享规则加载失败，请刷新后重试；未加载成功前不能保存。' })
+        return
+      }
       setServerRulesSaving(true)
       setTransferStatus(null)
       try {
