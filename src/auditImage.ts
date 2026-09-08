@@ -1,5 +1,6 @@
 import { buildAuditRequest } from './auditRequest'
 import type { APIConfig } from './apiConfig'
+import { buildAuditPrompt } from './auditRules'
 
 export type { APIConfig } from './apiConfig'
 
@@ -10,7 +11,11 @@ export interface AuditResponse {
 }
 
 interface ElectronAPI {
-  auditImage: (imageBase64: string, apiConfig: APIConfig, mimeType?: string) => Promise<AuditResponse>
+  auditImage: (
+    imageBase64: string,
+    apiConfig: Pick<APIConfig, 'baseUrl' | 'apiKey' | 'model'> & { prompt: string },
+    mimeType?: string,
+  ) => Promise<AuditResponse>
 }
 
 declare global {
@@ -30,7 +35,12 @@ export async function auditImage(
   mimeType = 'image/png',
 ): Promise<AuditResponse> {
   if (window.electronAPI?.auditImage) {
-    return window.electronAPI.auditImage(imageBase64, apiConfig, mimeType)
+    return window.electronAPI.auditImage(imageBase64, {
+      baseUrl: apiConfig.baseUrl,
+      apiKey: apiConfig.apiKey,
+      model: apiConfig.model,
+      prompt: buildAuditPrompt(apiConfig.rules, apiConfig.customInstructions),
+    }, mimeType)
   }
 
   if (!apiConfig.apiKey) {
