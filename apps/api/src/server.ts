@@ -1,7 +1,14 @@
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { createApp } from './app.ts'
 import { loadApiConfig } from './config.ts'
 import { createDbPool } from './db.ts'
 import { runMigrationsWithRetry } from './startup.ts'
+
+export function isMainModule(metaUrl: string, argvPath: string | undefined): boolean {
+  return argvPath !== undefined && fileURLToPath(metaUrl) === resolve(argvPath)
+}
 
 export async function startServer(): Promise<void> {
   const config = loadApiConfig(process.env)
@@ -34,7 +41,7 @@ export async function startServer(): Promise<void> {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url, process.argv[1])) {
   startServer().catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error)
     console.error(`API server failed to start: ${message}`)

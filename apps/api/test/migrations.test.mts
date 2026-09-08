@@ -37,6 +37,17 @@ test('stores audit result and rule snapshot as JSONB', async () => {
   match(auditItems, /rule_snapshot\s+JSONB/i)
 })
 
+test('uses the design status vocabulary for audit batches and items', async () => {
+  const sql = await readFile(migrationPath, 'utf8')
+  const expectedStatusCheck = /status\s+TEXT\s+NOT NULL\s+DEFAULT\s+'pending'\s+CHECK\s*\(status\s+IN\s*\('pending',\s*'processing',\s*'completed',\s*'failed'\)\)/i
+
+  const auditBatch = sql.match(/CREATE TABLE IF NOT EXISTS audit_batches\s*\(([^;]+?)\);/is)?.[1] ?? ''
+  const auditItem = sql.match(/CREATE TABLE IF NOT EXISTS audit_items\s*\(([^;]+?)\);/is)?.[1] ?? ''
+
+  match(auditBatch, expectedStatusCheck)
+  match(auditItem, expectedStatusCheck)
+})
+
 test('keeps audit records in one organization through composite foreign keys', async () => {
   const sql = await readFile(migrationPath, 'utf8')
   const auditBatch = sql.match(/CREATE TABLE IF NOT EXISTS audit_batches\s*\(([^;]+?)\);/is)?.[1] ?? ''
@@ -96,4 +107,39 @@ test('rolls back and records no migration when SQL fails', async () => {
   strictEqual(calls.at(-2), 'ROLLBACK')
   strictEqual(calls.at(-1), 'RELEASE')
   strictEqual(calls.filter((call) => call.startsWith('INSERT INTO schema_migrations')).length, 0)
+})
+
+test('handles checked-out client errors and always removes listeners before release', async () => {
+  const calls: string[] = []
+  let onError: ((error: Error) => void) | undefined
+  const clientError = new Error('migration client failed')
+  const migrationClient = {
+    on(event: 'error', listener: (error: Error) => void) {
+      calls.push(`ON:${event}`)
+      onError = listener
+      return migrationClient
+    },
+    removeListener(event: 'error', listener: (error: Error) => void) {
+      calls.push(`REMOVE:${event}`)
+      strictEqual(listener, onError)
+      return migrationClient
+    },
+    async query(sql: string) {
+      calls.push(sql)
+      if (sql === 'BEGIN') onError?.(clientError)
+      return { rows: [] }
+    },
+    release() {
+      calls.push('RELEASE')
+    },
+  }
+  const pool = {
+    async connect() {
+      return migrationClient
+    },
+  }
+
+  strictEqual(await runMigrations(pool).catch((error: unknown) => error), clientError)
+  strictEqual(calls.at(-2), 'REMOVE:error')
+  strictEqual(calls.at(-1), 'RELEASE')
 })
