@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify'
 
 import type { ServerAuditInput, ServerAuditResponse } from './auditService.ts'
 import type { AuditHistoryListOptions, AuditHistoryStatusFilter, AuditHistoryStore } from './auditHistory.ts'
+import type { RuleInput, RulePatch, RuleStore } from './rules.ts'
 
 const MAX_IMAGE_BASE64_LENGTH = 10 * 1024 * 1024
 const MAX_BODY_LENGTH = 12 * 1024 * 1024
@@ -16,6 +17,7 @@ export interface AppDependencies {
   closeDatabase?: () => Promise<void>
   audit?: AuditService
   history?: AuditHistoryStore
+  rules?: RuleStore
   corsOrigin?: string
 }
 
@@ -27,7 +29,7 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
     const origin = request.headers.origin
     if (origin === corsOrigin) {
       reply.header('Access-Control-Allow-Origin', corsOrigin)
-      reply.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+      reply.header('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS')
       reply.header('Access-Control-Allow-Headers', 'Content-Type')
       reply.header('Vary', 'Origin')
     }
@@ -51,6 +53,58 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
     }
 
     return reply.code(503).send({ status: 'degraded', database: 'error' })
+  })
+
+  app.get('/api/rules', async (_request, reply) => {
+    if (!deps.rules) return reply.code(503).send({ success: false, error: 'Rule store unavailable' })
+    return reply.code(200).send({ success: true, data: { items: await deps.rules.list() } })
+  })
+
+  app.post('/api/rules', async (request, reply) => {
+    if (!deps.rules) return reply.code(503).send({ success: false, error: 'Rule store unavailable' })
+    const body = request.body
+    if (!body || typeof body !== 'object') return reply.code(400).send({ success: false, error: 'Invalid rule input' })
+    const input = body as Partial<RuleInput>
+    const name = typeof input.name === 'string' ? input.name.trim() : ''
+    const instruction = typeof input.instruction === 'string' ? input.instruction.trim() : ''
+    if (!name || !instruction || (input.severity !== 'required' && input.severity !== 'suggestion')) {
+      return reply.code(400).send({ success: false, error: 'Rule name, instruction and severity are required' })
+    }
+    const rule = await deps.rules.create({ name, instruction, severity: input.severity, enabled: input.enabled !== false, builtin: false })
+    return reply.code(201).send({ success: true, data: rule })
+  })
+
+  app.patch('/api/rules/:id', async (request, reply) => {
+    if (!deps.rules) return reply.code(503).send({ success: false, error: 'Rule store unavailable' })
+    const { id } = request.params as { id?: string }
+    if (!id || id.length > 200) return reply.code(400).send({ success: false, error: 'Invalid rule id' })
+    const body = request.body
+    if (!body || typeof body !== 'object') return reply.code(400).send({ success: false, error: 'Invalid rule input' })
+    const input = body as Partial<RulePatch>
+    if (!Number.isInteger(input.version) || Number(input.version) < 1) {
+      return reply.code(400).send({ success: false, error: 'Rule version is required' })
+    }
+    const patch: RulePatch = { version: Number(input.version) }
+    if (input.name !== undefined) {
+      if (typeof input.name !== 'string' || !input.name.trim()) return reply.code(400).send({ success: false, error: 'Rule name cannot be empty' })
+      patch.name = input.name.trim()
+    }
+    if (input.instruction !== undefined) {
+      if (typeof input.instruction !== 'string' || !input.instruction.trim()) return reply.code(400).send({ success: false, error: 'Rule instruction cannot be empty' })
+      patch.instruction = input.instruction.trim()
+    }
+    if (input.severity !== undefined) {
+      if (input.severity !== 'required' && input.severity !== 'suggestion') return reply.code(400).send({ success: false, error: 'Invalid rule severity' })
+      patch.severity = input.severity
+    }
+    if (input.enabled !== undefined) {
+      if (typeof input.enabled !== 'boolean') return reply.code(400).send({ success: false, error: 'Rule enabled must be boolean' })
+      patch.enabled = input.enabled
+    }
+    const updated = await deps.rules.update(id, patch)
+    if (updated && 'conflict' in updated) return reply.code(409).send({ success: false, error: 'Rule was changed by another user' })
+    if (!updated) return reply.code(404).send({ success: false, error: 'Rule not found' })
+    return reply.code(200).send({ success: true, data: updated })
   })
 
   app.post('/api/audits', async (request, reply) => {

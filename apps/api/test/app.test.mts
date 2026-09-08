@@ -216,7 +216,7 @@ test('allows the configured development origin to preflight the audit route', as
 
     strictEqual(response.statusCode, 204)
     strictEqual(response.headers['access-control-allow-origin'], 'http://localhost:5173')
-    strictEqual(response.headers['access-control-allow-methods'], 'GET, POST, OPTIONS')
+    strictEqual(response.headers['access-control-allow-methods'], 'GET, POST, PATCH, OPTIONS')
     strictEqual(response.headers['access-control-allow-headers'], 'Content-Type')
   } finally {
     await app.close()

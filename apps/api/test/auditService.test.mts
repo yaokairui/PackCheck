@@ -69,3 +69,20 @@ test('preserves readable non-JSON provider content for the UI', async () => {
   strictEqual(response.success, true)
   strictEqual((response.data as { fallbackText?: string }).fallbackText, '建议补充适用人群说明。')
 })
+
+test('builds the server prompt from the shared enabled rules', async () => {
+  let prompt = ''
+  const service = createOpenAiAuditService(config, async (_input, init) => {
+    const body = JSON.parse(String(init?.body))
+    prompt = body.messages[0].content[0].text
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ violations: [], suggestions: [] }) } }] }), { status: 200 })
+  }, async () => [
+    { id: 'enabled', name: '启用规则', severity: 'required', instruction: '必须出现', enabled: true, builtin: false },
+    { id: 'disabled', name: '停用规则', severity: 'required', instruction: '绝不能出现', enabled: false, builtin: false },
+  ])
+
+  const response = await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' })
+  strictEqual(response.success, true)
+  strictEqual(prompt.includes('必须出现'), true)
+  strictEqual(prompt.includes('绝不能出现'), false)
+})

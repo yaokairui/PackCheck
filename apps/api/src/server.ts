@@ -5,6 +5,7 @@ import { createApp } from './app.ts'
 import { DEFAULT_INTERNAL_ORGANIZATION_ID, DEFAULT_INTERNAL_USER_ID, loadAiConfig, loadApiConfig, loadCorsOrigin } from './config.ts'
 import { createOpenAiAuditService } from './auditService.ts'
 import { createPgAuditHistoryStore } from './auditHistory.ts'
+import { createPgRuleStore } from './rules.ts'
 import { createDbPool } from './db.ts'
 import { runMigrationsWithRetry } from './startup.ts'
 
@@ -25,10 +26,19 @@ export async function startServer(): Promise<void> {
     throw new Error(message)
   }
 
+  const rules = createPgRuleStore(database.pool)
   const app = await createApp({
     checkDatabase: database.checkDatabase,
     closeDatabase: database.close,
-    audit: createOpenAiAuditService(aiConfig),
+    audit: createOpenAiAuditService(aiConfig, fetch, () => rules.list().then(items => items.map(rule => ({
+      id: rule.id,
+      name: rule.name,
+      severity: rule.severity,
+      instruction: rule.instruction,
+      enabled: rule.enabled,
+      builtin: rule.builtin,
+    })))),
+    rules,
     history: createPgAuditHistoryStore(database.pool, {
       organizationId: config.internalOrganizationId ?? DEFAULT_INTERNAL_ORGANIZATION_ID,
       userId: config.internalUserId ?? DEFAULT_INTERNAL_USER_ID,

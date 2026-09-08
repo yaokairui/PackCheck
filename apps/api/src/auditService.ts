@@ -1,4 +1,4 @@
-import { buildAuditPrompt, DEFAULT_RULES } from '../../../src/auditRules.ts'
+import { buildAuditPrompt, DEFAULT_RULES, type AuditRule } from '../../../src/auditRules.ts'
 import { parseAuditResult } from '../../../src/auditResult.ts'
 
 export interface AiConfig {
@@ -21,6 +21,7 @@ export interface ServerAuditResponse {
 }
 
 type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
+type RulesProvider = () => Promise<AuditRule[]>
 
 function providerUrl(baseUrl: string): string {
   return `${baseUrl.replace(/\/$/, '')}/chat/completions`
@@ -29,6 +30,7 @@ function providerUrl(baseUrl: string): string {
 export function createOpenAiAuditService(
   config: AiConfig,
   fetchImpl: FetchLike = fetch,
+  rulesProvider: RulesProvider = async () => DEFAULT_RULES.map(rule => ({ ...rule })),
 ): { audit(input: ServerAuditInput): Promise<ServerAuditResponse> } {
   return {
     async audit(input) {
@@ -37,6 +39,12 @@ export function createOpenAiAuditService(
       }
 
       try {
+        let rules: AuditRule[]
+        try {
+          rules = await rulesProvider()
+        } catch {
+          return { success: false, error: 'Shared rules are unavailable' }
+        }
         const response = await fetchImpl(providerUrl(config.baseUrl), {
           method: 'POST',
           headers: {
@@ -50,7 +58,7 @@ export function createOpenAiAuditService(
               content: [
                 {
                   type: 'text',
-                  text: buildAuditPrompt(DEFAULT_RULES, config.customInstructions),
+                  text: buildAuditPrompt(rules, config.customInstructions),
                 },
                 {
                   type: 'image_url',
