@@ -1,14 +1,10 @@
-import { buildAuditRequest } from './auditRequest'
-import type { APIConfig } from './apiConfig'
-import { buildAuditPrompt } from './auditRules'
+import { buildAuditRequest } from './auditRequest.ts'
+import type { APIConfig } from './apiConfig.ts'
+import { buildAuditPrompt } from './auditRules.ts'
+import type { AuditResponse } from './auditContract.ts'
 
-export type { APIConfig } from './apiConfig'
-
-export interface AuditResponse {
-  success: boolean
-  data?: unknown
-  error?: string
-}
+export type { APIConfig } from './apiConfig.ts'
+export type { AuditResponse } from './auditContract.ts'
 
 interface ElectronAPI {
   auditImage: (
