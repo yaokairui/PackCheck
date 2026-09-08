@@ -37,6 +37,16 @@ test('stores audit result and rule snapshot as JSONB', async () => {
   match(auditItems, /rule_snapshot\s+JSONB/i)
 })
 
+test('keeps audit records in one organization through composite foreign keys', async () => {
+  const sql = await readFile(migrationPath, 'utf8')
+  const auditBatch = sql.match(/CREATE TABLE IF NOT EXISTS audit_batches\s*\(([^;]+?)\);/is)?.[1] ?? ''
+  const auditItem = sql.match(/CREATE TABLE IF NOT EXISTS audit_items\s*\(([^;]+?)\);/is)?.[1] ?? ''
+
+  match(auditBatch, /FOREIGN KEY\s*\(\s*organization_id\s*,\s*created_by_user_id\s*\)\s+REFERENCES\s+memberships\s*\(\s*organization_id\s*,\s*user_id\s*\)/i)
+  match(auditItem, /FOREIGN KEY\s*\(\s*organization_id\s*,\s*batch_id\s*\)\s+REFERENCES\s+audit_batches\s*\(\s*organization_id\s*,\s*id\s*\)/i)
+  match(auditItem, /FOREIGN KEY\s*\(\s*organization_id\s*,\s*created_by_user_id\s*\)\s+REFERENCES\s+memberships\s*\(\s*organization_id\s*,\s*user_id\s*\)/i)
+})
+
 test('records each successful migration in a transaction', async () => {
   const calls: string[] = []
   const migrationClient = {

@@ -26,30 +26,33 @@ CREATE TABLE IF NOT EXISTS memberships (
 CREATE TABLE IF NOT EXISTS sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   organization_id UUID NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
-  user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  user_id UUID NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
   expires_at TIMESTAMPTZ NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  revoked_at TIMESTAMPTZ
+  revoked_at TIMESTAMPTZ,
+  FOREIGN KEY (organization_id, user_id) REFERENCES memberships (organization_id, user_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS audit_batches (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   organization_id UUID NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
-  created_by_user_id UUID NOT NULL REFERENCES users (id),
+  created_by_user_id UUID NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'completed', 'failed')),
   file_count INTEGER NOT NULL DEFAULT 0 CHECK (file_count >= 0),
   completed_count INTEGER NOT NULL DEFAULT 0 CHECK (completed_count >= 0),
   failed_count INTEGER NOT NULL DEFAULT 0 CHECK (failed_count >= 0),
   created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  completed_at TIMESTAMPTZ
+  completed_at TIMESTAMPTZ,
+  UNIQUE (organization_id, id),
+  FOREIGN KEY (organization_id, created_by_user_id) REFERENCES memberships (organization_id, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS audit_items (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  batch_id UUID NOT NULL REFERENCES audit_batches (id) ON DELETE CASCADE,
+  batch_id UUID NOT NULL,
   organization_id UUID NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
-  created_by_user_id UUID NOT NULL REFERENCES users (id),
+  created_by_user_id UUID NOT NULL,
   original_filename TEXT NOT NULL,
   media_type TEXT NOT NULL,
   file_size BIGINT NOT NULL CHECK (file_size >= 0),
@@ -66,7 +69,9 @@ CREATE TABLE IF NOT EXISTS audit_items (
   duration_ms INTEGER CHECK (duration_ms >= 0),
   created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
   started_at TIMESTAMPTZ,
-  completed_at TIMESTAMPTZ
+  completed_at TIMESTAMPTZ,
+  FOREIGN KEY (organization_id, batch_id) REFERENCES audit_batches (organization_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (organization_id, created_by_user_id) REFERENCES memberships (organization_id, user_id)
 );
 
 CREATE INDEX IF NOT EXISTS memberships_organization_id_idx

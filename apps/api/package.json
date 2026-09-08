@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node src/server.ts",
+    "dev": "node --env-file=../.env src/server.ts",
     "test": "node --test test/*.test.mts",
     "type-check": "tsc --noEmit --strict --skipLibCheck --target ES2022 --module NodeNext --moduleResolution NodeNext --esModuleInterop --allowSyntheticDefaultImports --allowImportingTsExtensions --types node src/*.ts test/*.mts"
   },
