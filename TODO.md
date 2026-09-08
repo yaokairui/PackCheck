@@ -6,6 +6,13 @@
   - 基础图片上传审核
   - DeepSeek Vision API 集成
   - 结果展示（违规项 + 建议 + 修正文本）
+- ✅ 内部网页版基础边界完成
+  - [x] 传输无关的 `AuditGateway` 审核契约
+  - [x] 临时 `createLegacyAuditGateway` 兼容适配器
+- [ ] 下一阶段：服务端 API / PostgreSQL
+  - [ ] 接入 PackCheck 服务端 API
+  - [ ] 使用 PostgreSQL 保存服务端审核记录
+  - [ ] 共享历史、登录、部署与服务端安全收尾
 
 ## 迭代 v0.2.0 - 配置增强
 

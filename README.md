@@ -15,6 +15,10 @@
 - DeepSeek Vision API（视觉理解 + 合规判断）
 - Vite 构建
 
+### 审核服务边界
+
+界面通过 `AuditGateway` 提交审核，不直接依赖 Electron IPC 或浏览器请求实现。当前 `createLegacyAuditGateway` 继续复用既有内部版传输；后续服务端迭代将在同一边界下接入 PackCheck API，并移除浏览器中的 AI 密钥与直连路径。
+
 ## 安装与运行
 
 1. 安装依赖：
