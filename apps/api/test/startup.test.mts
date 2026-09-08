@@ -12,7 +12,7 @@ test('API dev script loads the repository root env file with Node', async () => 
     scripts?: { dev?: string }
   }
 
-  strictEqual(packageJson.scripts?.dev, 'node --env-file=../.env src/server.ts')
+  strictEqual(packageJson.scripts?.dev, 'node --env-file=../../.env src/server.ts')
 })
 
 test('retries database migrations until PostgreSQL becomes ready', async () => {
