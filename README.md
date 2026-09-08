@@ -40,6 +40,24 @@ npm run build
 npm run build:electron
 ```
 
+### API 与本地 PostgreSQL
+
+复制 `.env.example` 为 `.env`，并按需修改本地数据库密码。启动 PostgreSQL 和 API：
+
+```bash
+cp .env.example .env
+docker compose -f docker-compose.dev.yml up -d
+npm run dev:api
+```
+
+API 启动时会先执行数据库迁移。可通过以下地址检查服务：
+
+```bash
+curl http://localhost:4310/api/health
+```
+
+当前 React/Electron 界面仍使用 legacy gateway；共享审核历史尚未接入。
+
 ## 使用说明
 
 1. 点击“选择包装图片（可多选）”上传常见图片、PDF，或保存了 PDF 兼容数据的 AI 文件
