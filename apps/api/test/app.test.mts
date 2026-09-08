@@ -223,6 +223,40 @@ test('allows the configured development origin to preflight the audit route', as
   }
 })
 
+test('allows the packaged Electron null origin to preflight the audit route', async () => {
+  const app = await createApp({ checkDatabase: async () => true })
+
+  try {
+    const response = await app.inject({
+      method: 'OPTIONS',
+      url: '/api/audits',
+      headers: { origin: 'null' },
+    })
+
+    strictEqual(response.statusCode, 204)
+    strictEqual(response.headers['access-control-allow-origin'], 'null')
+  } finally {
+    await app.close()
+  }
+})
+
+test('rejects an unexpected web origin on API requests', async () => {
+  const app = await createApp({ checkDatabase: async () => true })
+
+  try {
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/health',
+      headers: { origin: 'https://unexpected.example' },
+    })
+
+    strictEqual(response.statusCode, 403)
+    strictEqual(response.headers['access-control-allow-origin'], undefined)
+  } finally {
+    await app.close()
+  }
+})
+
 test('rejects preflight from an unconfigured origin without wildcard CORS', async () => {
   const app = await createApp({ checkDatabase: async () => true })
 

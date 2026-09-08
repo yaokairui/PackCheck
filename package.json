@@ -9,6 +9,7 @@
     "dev:electron": "wait-on http://localhost:5173 && electron .",
     "build": "vite build",
     "build:electron": "electron-builder",
+    "build:electron:internal": "node scripts/build-electron-internal.mjs",
     "lint": "eslint . --ext .js,.jsx,.ts,.tsx",
     "test": "node --test src/*.test.mts",
     "dev:api": "npm --prefix apps/api run dev",
@@ -46,5 +47,27 @@
     "pg": "^8.23.0",
     "react": "^18.3.0",
     "react-dom": "^18.3.0"
+  },
+  "build": {
+    "appId": "com.packcheck.desktop",
+    "productName": "PackCheck",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "target": [
+        "dmg"
+      ]
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    }
   }
 }

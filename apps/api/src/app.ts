@@ -7,6 +7,7 @@ import type { RuleInput, RulePatch, RuleStore } from './rules.ts'
 const MAX_IMAGE_BASE64_LENGTH = 10 * 1024 * 1024
 const MAX_BODY_LENGTH = 12 * 1024 * 1024
 const DEFAULT_CORS_ORIGIN = 'http://localhost:5173'
+const PACKAGED_ELECTRON_ORIGIN = 'null'
 
 export interface AuditService {
   audit(input: ServerAuditInput): Promise<ServerAuditResponse>
@@ -23,19 +24,26 @@ export interface AppDependencies {
 
 export async function createApp(deps: AppDependencies): Promise<FastifyInstance> {
   const app = Fastify({ bodyLimit: MAX_BODY_LENGTH })
-  const corsOrigin = deps.corsOrigin?.trim() || DEFAULT_CORS_ORIGIN
+  const configuredOrigins = (deps.corsOrigin?.split(',') ?? [DEFAULT_CORS_ORIGIN])
+    .map(origin => origin.trim())
+    .filter(Boolean)
+  const corsOrigins = new Set([...configuredOrigins, PACKAGED_ELECTRON_ORIGIN])
 
   app.addHook('onRequest', async (request, reply) => {
     const origin = request.headers.origin
-    if (origin === corsOrigin) {
-      reply.header('Access-Control-Allow-Origin', corsOrigin)
+    if (origin && !corsOrigins.has(origin)) {
+      return reply.code(403).send({ success: false, error: 'CORS origin denied' })
+    }
+
+    if (origin) {
+      reply.header('Access-Control-Allow-Origin', origin)
       reply.header('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS')
       reply.header('Access-Control-Allow-Headers', 'Content-Type')
       reply.header('Vary', 'Origin')
     }
 
     if (request.method === 'OPTIONS' && request.url.startsWith('/api/')) {
-      if (origin !== corsOrigin) {
+      if (!origin) {
         return reply.code(403).send({ success: false, error: 'CORS origin denied' })
       }
       return reply.code(204).send()
