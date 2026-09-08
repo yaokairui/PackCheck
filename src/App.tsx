@@ -199,23 +199,22 @@ function App() {
             <h1>PackCheck - 包装合规审核</h1>
             <p>大健康行业产品包装文字合规性检测</p>
           </div>
-          {!isServerAuditMode && (
-            <button
-              className="settings-icon-btn"
-              onClick={() => setShowSettings(true)}
-              title="API 设置"
-            >
-              ⚙️
-            </button>
-          )}
+          <button
+            className="settings-icon-btn"
+            onClick={() => setShowSettings(true)}
+            title={isServerAuditMode ? '共享规则库' : 'API 设置'}
+          >
+            ⚙️
+          </button>
         </div>
       </header>
 
-      {showSettings && !isServerAuditMode && (
+      {showSettings && (
         <Settings
           currentConfig={apiConfig}
           onSave={handleSaveConfig}
           onClose={() => setShowSettings(false)}
+          serverMode={isServerAuditMode}
         />
       )}
 

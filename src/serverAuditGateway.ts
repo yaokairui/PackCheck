@@ -1,4 +1,5 @@
 import type { AuditGateway, AuditResponse } from './auditContract.ts'
+import type { AuditRule, RuleSeverity } from './auditRules.ts'
 
 type ViteEnvironment = { VITE_API_URL?: string }
 
@@ -21,6 +22,37 @@ export interface ServerHistoryList {
   pageSize: number
 }
 
+export type ServerRule = AuditRule & {
+  version: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ServerRuleInput {
+  name: string
+  instruction: string
+  severity: RuleSeverity
+  enabled?: boolean
+}
+
+export interface ServerRulePatch {
+  version: number
+  name?: string
+  instruction?: string
+  severity?: RuleSeverity
+  enabled?: boolean
+}
+
+export class SharedRuleApiError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'SharedRuleApiError'
+    this.status = status
+  }
+}
+
 function configuredApiUrl(): string {
   const env = (import.meta as ImportMeta & { env?: ViteEnvironment }).env
   return env?.VITE_API_URL?.trim() || ''
@@ -35,6 +67,68 @@ export function auditApiUrl(baseUrl = configuredApiUrl()): string {
 export function historyApiUrl(baseUrl = configuredApiUrl(), id?: string): string {
   const base = auditApiUrl(baseUrl)
   return id ? `${base}/${encodeURIComponent(id)}` : base
+}
+
+export function rulesApiUrl(baseUrl = configuredApiUrl(), id?: string): string {
+  const base = baseUrl.trim().replace(/\/$/, '')
+  const root = !base ? '/api/rules' : base.endsWith('/api') ? `${base}/rules` : `${base}/api/rules`
+  return id ? `${root}/${encodeURIComponent(id)}` : root
+}
+
+async function readApiError(response: Response, fallback: string): Promise<never> {
+  let message = fallback
+  try {
+    const payload = await response.json() as { error?: unknown }
+    if (typeof payload.error === 'string' && payload.error.trim()) message = payload.error
+  } catch {
+    // Keep the safe fallback when the response is not JSON.
+  }
+  throw new SharedRuleApiError(message, response.status)
+}
+
+export async function fetchServerRules(baseUrl = configuredApiUrl()): Promise<ServerRule[]> {
+  const response = await fetch(rulesApiUrl(baseUrl))
+  if (!response.ok) await readApiError(response, `共享规则加载失败 (${response.status})`)
+  const payload = await response.json() as { success?: boolean; data?: { items?: ServerRule[] }; error?: string }
+  if (!payload.success || !payload.data || !Array.isArray(payload.data.items)) {
+    throw new SharedRuleApiError(payload.error || '共享规则加载失败', response.status)
+  }
+  return payload.data.items
+}
+
+export async function createServerRule(
+  input: ServerRuleInput,
+  baseUrl = configuredApiUrl(),
+): Promise<ServerRule> {
+  const response = await fetch(rulesApiUrl(baseUrl), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  if (!response.ok) await readApiError(response, `共享规则创建失败 (${response.status})`)
+  const payload = await response.json() as { success?: boolean; data?: ServerRule; error?: string }
+  if (!payload.success || !payload.data) {
+    throw new SharedRuleApiError(payload.error || '共享规则创建失败', response.status)
+  }
+  return payload.data
+}
+
+export async function updateServerRule(
+  id: string,
+  patch: ServerRulePatch,
+  baseUrl = configuredApiUrl(),
+): Promise<ServerRule> {
+  const response = await fetch(rulesApiUrl(baseUrl, id), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  if (!response.ok) await readApiError(response, `共享规则保存失败 (${response.status})`)
+  const payload = await response.json() as { success?: boolean; data?: ServerRule; error?: string }
+  if (!payload.success || !payload.data) {
+    throw new SharedRuleApiError(payload.error || '共享规则保存失败', response.status)
+  }
+  return payload.data
 }
 
 export function createServerAuditGateway(baseUrl = configuredApiUrl()): AuditGateway {
