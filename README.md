@@ -50,13 +50,12 @@ docker compose -f docker-compose.dev.yml up -d
 npm run dev:api
 ```
 
-API 启动时会先执行数据库迁移。可通过以下地址检查服务：
+API 启动时会在有限重试窗口内等待 PostgreSQL 就绪（默认最多 10 次、每次间隔 1 秒），并在成功后执行数据库迁移；若数据库仍不可用，API 会以简洁错误退出。健康检查只返回 API 和数据库状态，不返回连接字符串或其他密钥。可通过以下地址检查服务：
 
 ```bash
 curl http://localhost:4310/api/health
 ```
 
-API 启动时会先执行数据库迁移；健康检查只返回 API 和数据库状态，不返回连接字符串或其他密钥。
 当前 React/Electron 界面仍使用 legacy gateway，尚未接入 PackCheck API；共享审核历史和登录也尚未接线。
 
 ## 使用说明

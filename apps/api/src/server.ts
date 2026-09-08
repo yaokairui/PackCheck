@@ -1,18 +1,18 @@
 import { createApp } from './app.ts'
 import { loadApiConfig } from './config.ts'
 import { createDbPool } from './db.ts'
-import { runMigrations } from './migrations.ts'
+import { runMigrationsWithRetry } from './startup.ts'
 
 export async function startServer(): Promise<void> {
   const config = loadApiConfig(process.env)
   const database = createDbPool(config)
 
   try {
-    await runMigrations(database.pool)
+    await runMigrationsWithRetry(database.pool)
   } catch (error) {
     await database.close()
     const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`Database migration failed: ${message}`)
+    throw new Error(message)
   }
 
   const app = await createApp({
