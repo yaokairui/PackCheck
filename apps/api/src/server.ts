@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { createApp } from './app.ts'
-import { loadAiConfig, loadApiConfig } from './config.ts'
+import { loadAiConfig, loadApiConfig, loadCorsOrigin } from './config.ts'
 import { createOpenAiAuditService } from './auditService.ts'
 import { createDbPool } from './db.ts'
 import { runMigrationsWithRetry } from './startup.ts'
@@ -28,6 +28,7 @@ export async function startServer(): Promise<void> {
     checkDatabase: database.checkDatabase,
     closeDatabase: database.close,
     audit: createOpenAiAuditService(aiConfig),
+    corsOrigin: loadCorsOrigin(process.env),
   })
 
   const shutdown = async () => {

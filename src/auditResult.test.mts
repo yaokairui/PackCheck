@@ -42,6 +42,13 @@ describe('parseAuditResult', () => {
     strictEqual(result.fallbackText, '未发现明显违规，但建议补充适用人群说明。')
   })
 
+  it('preserves fallback text when an already parsed result is parsed again', () => {
+    const first = parseAuditResult('建议补充适用人群说明。')
+    const second = parseAuditResult(first)
+
+    strictEqual(second.fallbackText, '建议补充适用人群说明。')
+  })
+
   it('replaces malformed JSON-looking content with a friendly message', () => {
     const result = parseAuditResult('{"violations": [{"type": "禁用词"}]')
 

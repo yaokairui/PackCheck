@@ -4,6 +4,7 @@ import type { ServerAuditInput, ServerAuditResponse } from './auditService.ts'
 
 const MAX_IMAGE_BASE64_LENGTH = 10 * 1024 * 1024
 const MAX_BODY_LENGTH = 12 * 1024 * 1024
+const DEFAULT_CORS_ORIGIN = 'http://localhost:5173'
 
 export interface AuditService {
   audit(input: ServerAuditInput): Promise<ServerAuditResponse>
@@ -13,10 +14,29 @@ export interface AppDependencies {
   checkDatabase: () => Promise<boolean>
   closeDatabase?: () => Promise<void>
   audit?: AuditService
+  corsOrigin?: string
 }
 
 export async function createApp(deps: AppDependencies): Promise<FastifyInstance> {
   const app = Fastify({ bodyLimit: MAX_BODY_LENGTH })
+  const corsOrigin = deps.corsOrigin?.trim() || DEFAULT_CORS_ORIGIN
+
+  app.addHook('onRequest', async (request, reply) => {
+    const origin = request.headers.origin
+    if (origin === corsOrigin) {
+      reply.header('Access-Control-Allow-Origin', corsOrigin)
+      reply.header('Access-Control-Allow-Methods', 'POST, OPTIONS')
+      reply.header('Access-Control-Allow-Headers', 'Content-Type')
+      reply.header('Vary', 'Origin')
+    }
+
+    if (request.method === 'OPTIONS' && request.url.startsWith('/api/')) {
+      if (origin !== corsOrigin) {
+        return reply.code(403).send({ success: false, error: 'CORS origin denied' })
+      }
+      return reply.code(204).send()
+    }
+  })
 
   app.get('/api/health', async (_request, reply) => {
     try {

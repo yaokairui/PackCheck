@@ -1,7 +1,7 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { loadAiConfig, loadApiConfig } from '../src/config.ts'
+import { loadAiConfig, loadApiConfig, loadCorsOrigin } from '../src/config.ts'
 
 test('loads API port and database URL from environment', () => {
   deepStrictEqual(loadApiConfig({ API_PORT: '4310', DATABASE_URL: 'postgres://local/test' }), {
@@ -36,4 +36,9 @@ test('loads AI provider configuration from API environment only', () => {
     apiKey: 'server-secret',
     customInstructions: 'extra check',
   })
+})
+
+test('defaults and overrides the narrowly scoped CORS origin', () => {
+  strictEqual(loadCorsOrigin({}), 'http://localhost:5173')
+  strictEqual(loadCorsOrigin({ CORS_ORIGIN: ' https://internal.example ' }), 'https://internal.example')
 })

@@ -60,6 +60,8 @@ curl http://localhost:4310/api/health
 
 内部试用可让 React/Electron 只把图片审核输入发送到 PackCheck API，由 API 服务端读取 AI 配置并调用 OpenAI 兼容服务。AI Key 只放在 API 进程环境变量 `AI_API_KEY` 中；不要把它放入 `VITE_*` 变量、浏览器 localStorage 或 renderer 配置。
 
+该接口当前未提供认证或限流，且服务默认监听 `0.0.0.0`，因此只能用于受控内网/本机内部试用，严禁直接暴露到公网。上线前必须补充认证、授权、限流和部署边界。跨源开发请求只允许 `CORS_ORIGIN`（默认 `http://localhost:5173`），不会启用 wildcard 或 credentials。
+
 复制 `.env.example` 后启动数据库与 API，再用 server 模式启动前端：
 
 ```bash
@@ -77,7 +79,7 @@ VITE_AUDIT_MODE=server VITE_API_URL=http://localhost:4310 npm run dev
 {"imageBase64":"<base64>","mimeType":"image/png"}
 ```
 
-`imageBase64` 必须是非空、合法且不超过 10 MiB 的 base64 字符串；当前允许 `image/png`、`image/jpeg`、`image/jpg`、`image/webp` 和 `image/gif`。成功和失败均返回现有 `{success,data,error}` 形状。API 会使用环境变量 `AI_BASE_URL`、`AI_MODEL`、`AI_API_KEY` 及可选的 `AI_CUSTOM_INSTRUCTIONS`，并复用项目内置审核规则与结果解析。legacy gateway 仍保留，供非 server 模式的明确开发回退使用。
+`imageBase64` 必须是非空、合法且不超过 10 MiB 的 base64 字符串；整个 JSON 请求体限制为 12 MiB。当前允许 `image/png`、`image/jpeg`、`image/jpg`、`image/webp` 和 `image/gif`。成功和失败均返回现有 `{success,data,error}` 形状。API 会使用环境变量 `AI_BASE_URL`、`AI_MODEL`、`AI_API_KEY` 及可选的 `AI_CUSTOM_INSTRUCTIONS`，并复用项目内置审核规则与结果解析。legacy gateway 仍保留，供非 server 模式的明确开发回退使用。
 
 ## 使用说明
 

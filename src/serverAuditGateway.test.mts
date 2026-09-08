@@ -32,6 +32,26 @@ test('posts only the audit image input to the PackCheck API', async () => {
   }
 })
 
+test('preserves a server fallback result for the application parser', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    success: true,
+    data: { violations: [], suggestions: [], fallbackText: '建议补充适用人群说明。' },
+  }), { status: 200 })
+
+  try {
+    const response = await createServerAuditGateway('https://packcheck.example').audit({
+      imageBase64: 'aGVsbG8=',
+      mimeType: 'image/png',
+    })
+
+    strictEqual(response.success, true)
+    strictEqual((response.data as { fallbackText?: string }).fallbackText, '建议补充适用人群说明。')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 test('does not contain API-key or localStorage plumbing', async () => {
   const source = await readFile(new URL('./serverAuditGateway.ts', import.meta.url), 'utf8')
 

@@ -13,6 +13,7 @@ export interface AiEnvironmentConfig {
 type ApiEnvironment = Readonly<Record<string, string | undefined>>
 
 const DEFAULT_API_PORT = 4310
+const DEFAULT_CORS_ORIGIN = 'http://localhost:5173'
 
 export function loadApiConfig(env: ApiEnvironment): ApiConfig {
   const databaseUrl = env.DATABASE_URL?.trim()
@@ -36,4 +37,8 @@ export function loadAiConfig(env: ApiEnvironment): AiEnvironmentConfig {
     apiKey: env.AI_API_KEY?.trim() || '',
     customInstructions: env.AI_CUSTOM_INSTRUCTIONS?.trim() || '',
   }
+}
+
+export function loadCorsOrigin(env: ApiEnvironment): string {
+  return env.CORS_ORIGIN?.trim() || DEFAULT_CORS_ORIGIN
 }

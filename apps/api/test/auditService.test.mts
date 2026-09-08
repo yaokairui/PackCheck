@@ -56,3 +56,16 @@ test('returns a safe error when the provider response is malformed', async () =>
 
   deepStrictEqual(response, { success: false, error: 'AI provider response was malformed' })
 })
+
+test('preserves readable non-JSON provider content for the UI', async () => {
+  const service = createOpenAiAuditService(config, async () => (
+    new Response(JSON.stringify({
+      choices: [{ message: { content: '建议补充适用人群说明。' } }],
+    }), { status: 200 })
+  ))
+
+  const response = await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' })
+
+  strictEqual(response.success, true)
+  strictEqual((response.data as { fallbackText?: string }).fallbackText, '建议补充适用人群说明。')
+})
