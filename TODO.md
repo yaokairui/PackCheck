@@ -13,7 +13,9 @@
   - [x] PackCheck API 健康检查端点
   - [x] PostgreSQL 共享 schema 与事务化迁移
   - [x] 本地 Docker Compose 数据库启动流程
-  - [ ] 将 React/Electron UI 从 legacy gateway 切换到 PackCheck API
+  - [x] 将 React/Electron UI 从 legacy gateway 切换到 PackCheck API（`VITE_AUDIT_MODE=server`）
+  - [x] 服务端 AI 配置与 `POST /api/audits` 内部试用边界
+  - [x] 保留 legacy gateway 作为明确的非 server 开发回退
   - [ ] 使用 PostgreSQL 保存并提供共享审核历史
   - [ ] 登录、部署与服务端安全收尾
 
@@ -93,6 +95,12 @@
 - [ ] 错误边界处理
 - [ ] API 调用重试机制
 - [ ] 日志系统
+
+### 内部试用安全说明
+
+- [x] server 模式 renderer 请求只发送 `imageBase64` 与 `mimeType`
+- [x] server 模式不读取或保存 `apiConfig`，并清理旧 localStorage 配置
+- [x] AI 配置仅从 API 进程环境变量读取；服务端错误不回显 provider 响应体或密钥
 
 ## 后续版本规划
 

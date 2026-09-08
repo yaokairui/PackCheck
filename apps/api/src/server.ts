@@ -2,7 +2,8 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { createApp } from './app.ts'
-import { loadApiConfig } from './config.ts'
+import { loadAiConfig, loadApiConfig, loadCorsOrigin } from './config.ts'
+import { createOpenAiAuditService } from './auditService.ts'
 import { createDbPool } from './db.ts'
 import { runMigrationsWithRetry } from './startup.ts'
 
@@ -12,6 +13,7 @@ export function isMainModule(metaUrl: string, argvPath: string | undefined): boo
 
 export async function startServer(): Promise<void> {
   const config = loadApiConfig(process.env)
+  const aiConfig = loadAiConfig(process.env)
   const database = createDbPool(config)
 
   try {
@@ -25,6 +27,8 @@ export async function startServer(): Promise<void> {
   const app = await createApp({
     checkDatabase: database.checkDatabase,
     closeDatabase: database.close,
+    audit: createOpenAiAuditService(aiConfig),
+    corsOrigin: loadCorsOrigin(process.env),
   })
 
   const shutdown = async () => {

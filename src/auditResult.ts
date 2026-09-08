@@ -102,9 +102,11 @@ export function parseAuditResult(input: unknown): AuditResult {
     ? data.suggestions.map(normalizeSuggestion).filter((item): item is Suggestion => Boolean(item))
     : []
   const correctedText = asText(data.correctedText)
-  const fallbackText = violations.length || suggestions.length || correctedText
-    ? undefined
-    : asText(data.rawResponse)
+  const fallbackText = asText(data.fallbackText) ?? (
+    violations.length || suggestions.length || correctedText
+      ? undefined
+      : asText(data.rawResponse)
+  )
 
   return { violations, suggestions, correctedText, fallbackText }
 }
