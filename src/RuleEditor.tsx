@@ -5,6 +5,7 @@ interface RuleEditorProps {
   onChange: (rules: AuditRule[]) => void
   onExport: () => void
   onImport: (file: File) => void
+  allowBuiltinEditing?: boolean
 }
 
 function nextRuleId(): string {
@@ -13,7 +14,7 @@ function nextRuleId(): string {
     : `custom-${Date.now()}`
 }
 
-function RuleEditor({ rules, onChange, onExport, onImport }: RuleEditorProps) {
+function RuleEditor({ rules, onChange, onExport, onImport, allowBuiltinEditing = false }: RuleEditorProps) {
   const updateRule = (id: string, patch: Partial<AuditRule>) => {
     onChange(rules.map(rule => rule.id === id ? { ...rule, ...patch } : rule))
   }
@@ -66,7 +67,7 @@ function RuleEditor({ rules, onChange, onExport, onImport }: RuleEditorProps) {
                 />
                 <span>{rule.enabled ? '已启用' : '已停用'}</span>
               </label>
-              {rule.builtin ? (
+              {rule.builtin && !allowBuiltinEditing ? (
                 <span className={`severity-badge ${rule.severity}`}>
                   {rule.severity === 'required' ? '必查项' : '建议项'}
                 </span>
@@ -82,7 +83,7 @@ function RuleEditor({ rules, onChange, onExport, onImport }: RuleEditorProps) {
               )}
             </div>
 
-            {rule.builtin ? (
+            {rule.builtin && !allowBuiltinEditing ? (
               <>
                 <strong>{rule.name}</strong>
                 <p>{rule.instruction}</p>
@@ -102,13 +103,13 @@ function RuleEditor({ rules, onChange, onExport, onImport }: RuleEditorProps) {
                   placeholder="描述需要检查的内容"
                   rows={3}
                 />
-                <button
+                {!rule.builtin && <button
                   type="button"
                   className="delete-rule-btn"
                   onClick={() => onChange(rules.filter(item => item.id !== rule.id))}
                 >
                   删除自定义规则
-                </button>
+                </button>}
               </div>
             )}
           </div>

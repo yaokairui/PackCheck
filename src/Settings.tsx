@@ -223,6 +223,7 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
             onChange={rules => setConfig({ ...config, rules })}
             onExport={handleExport}
             onImport={handleImport}
+            allowBuiltinEditing={serverMode}
           />
 
           {transferStatus && (
@@ -283,7 +284,7 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
             <button
               className="btn-primary"
               onClick={() => { void handleSave() }}
-              disabled={serverRulesLoading || serverRulesSaving || (!serverMode && (!config.apiKey.trim() || !hasAuditInstructions)) || hasIncompleteCustomRule}
+              disabled={serverRulesLoading || serverRulesSaving || (serverMode && !serverRulesLoaded) || (!serverMode && (!config.apiKey.trim() || !hasAuditInstructions)) || hasIncompleteCustomRule}
             >
               {serverRulesSaving ? '保存中...' : serverMode ? '保存共享规则' : '保存配置'}
             </button>
