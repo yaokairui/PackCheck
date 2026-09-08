@@ -27,7 +27,7 @@ npm install
 ```
 
 2. 配置审核服务：
-启动应用后点击右上角设置按钮，填写 API Base URL、API Key 和支持视觉能力的模型名称。配置保存在本机 localStorage 中。设置页还可以启停内置规则、添加自定义规则、填写额外审核要求，以及导入或导出规则模板。导出的模板不包含 API Key 等连接配置。
+默认 legacy 模式下，启动应用后点击右上角设置按钮，填写 API Base URL、API Key 和支持视觉能力的模型名称。配置保存在本机 localStorage 中。设置页还可以启停内置规则、添加自定义规则、填写额外审核要求，以及导入或导出规则模板。导出的模板不包含 API Key 等连接配置。
 
 3. 开发模式：
 ```bash
@@ -56,7 +56,28 @@ API 启动时会在有限重试窗口内等待 PostgreSQL 就绪（默认最多 
 curl http://localhost:4310/api/health
 ```
 
-当前 React/Electron 界面仍使用 legacy gateway，尚未接入 PackCheck API；共享审核历史和登录也尚未接线。
+### 内部服务端审核模式
+
+内部试用可让 React/Electron 只把图片审核输入发送到 PackCheck API，由 API 服务端读取 AI 配置并调用 OpenAI 兼容服务。AI Key 只放在 API 进程环境变量 `AI_API_KEY` 中；不要把它放入 `VITE_*` 变量、浏览器 localStorage 或 renderer 配置。
+
+复制 `.env.example` 后启动数据库与 API，再用 server 模式启动前端：
+
+```bash
+cp .env.example .env
+docker compose -f docker-compose.dev.yml up -d
+npm run dev:api
+
+# 另一个终端
+VITE_AUDIT_MODE=server VITE_API_URL=http://localhost:4310 npm run dev
+```
+
+服务端审核接口是 `POST /api/audits`，请求体为小型 JSON（无 multipart 依赖）：
+
+```json
+{"imageBase64":"<base64>","mimeType":"image/png"}
+```
+
+`imageBase64` 必须是非空、合法且不超过 10 MiB 的 base64 字符串；当前允许 `image/png`、`image/jpeg`、`image/jpg`、`image/webp` 和 `image/gif`。成功和失败均返回现有 `{success,data,error}` 形状。API 会使用环境变量 `AI_BASE_URL`、`AI_MODEL`、`AI_API_KEY` 及可选的 `AI_CUSTOM_INSTRUCTIONS`，并复用项目内置审核规则与结果解析。legacy gateway 仍保留，供非 server 模式的明确开发回退使用。
 
 ## 使用说明
 

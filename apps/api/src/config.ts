@@ -3,6 +3,13 @@ export interface ApiConfig {
   databaseUrl: string
 }
 
+export interface AiEnvironmentConfig {
+  baseUrl: string
+  model: string
+  apiKey: string
+  customInstructions: string
+}
+
 type ApiEnvironment = Readonly<Record<string, string | undefined>>
 
 const DEFAULT_API_PORT = 4310
@@ -20,4 +27,13 @@ export function loadApiConfig(env: ApiEnvironment): ApiConfig {
   }
 
   return { port, databaseUrl }
+}
+
+export function loadAiConfig(env: ApiEnvironment): AiEnvironmentConfig {
+  return {
+    baseUrl: env.AI_BASE_URL?.trim() || 'https://api.deepseek.com/v1',
+    model: env.AI_MODEL?.trim() || 'deepseek-v4-flash-vision-exp',
+    apiKey: env.AI_API_KEY?.trim() || '',
+    customInstructions: env.AI_CUSTOM_INSTRUCTIONS?.trim() || '',
+  }
 }

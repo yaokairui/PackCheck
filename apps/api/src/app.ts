@@ -1,12 +1,22 @@
 import Fastify, { type FastifyInstance } from 'fastify'
 
+import type { ServerAuditInput, ServerAuditResponse } from './auditService.ts'
+
+const MAX_IMAGE_BASE64_LENGTH = 10 * 1024 * 1024
+const MAX_BODY_LENGTH = 12 * 1024 * 1024
+
+export interface AuditService {
+  audit(input: ServerAuditInput): Promise<ServerAuditResponse>
+}
+
 export interface AppDependencies {
   checkDatabase: () => Promise<boolean>
   closeDatabase?: () => Promise<void>
+  audit?: AuditService
 }
 
 export async function createApp(deps: AppDependencies): Promise<FastifyInstance> {
-  const app = Fastify()
+  const app = Fastify({ bodyLimit: MAX_BODY_LENGTH })
 
   app.get('/api/health', async (_request, reply) => {
     try {
@@ -19,6 +29,29 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
     }
 
     return reply.code(503).send({ status: 'degraded', database: 'error' })
+  })
+
+  app.post('/api/audits', async (request, reply) => {
+    const body = request.body
+    if (!body || typeof body !== 'object') {
+      return reply.code(400).send({ success: false, error: 'Invalid audit input' })
+    }
+
+    const input = body as Partial<ServerAuditInput>
+    const imageBase64 = typeof input.imageBase64 === 'string' ? input.imageBase64.trim() : ''
+    const mimeType = typeof input.mimeType === 'string' ? input.mimeType.trim().toLowerCase() : ''
+    const validBase64 = imageBase64.length > 0 && imageBase64.length <= MAX_IMAGE_BASE64_LENGTH &&
+      imageBase64.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(imageBase64)
+    const validMimeType = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'].includes(mimeType)
+
+    if (!validBase64 || !validMimeType) {
+      return reply.code(400).send({ success: false, error: 'Invalid audit input' })
+    }
+
+    const result = deps.audit
+      ? await deps.audit.audit({ imageBase64, mimeType })
+      : { success: false, error: 'Audit service unavailable' }
+    return reply.code(result.success ? 200 : 502).send(result)
   })
 
   if (deps.closeDatabase) {

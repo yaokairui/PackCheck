@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import Settings from './Settings'
 import './App.css'
 import { createLegacyAuditGateway } from './auditGateway'
+import { createServerAuditGateway } from './serverAuditGateway'
 import { fileHasPdfHeader, shouldConvertToPng } from './pdfFileDetection'
 import { convertPdfFirstPageToPng } from './pdfToPng'
 import { parseAuditResult, type AuditResult } from './auditResult'
@@ -16,6 +17,8 @@ interface ImageFile {
   error?: string
 }
 
+const isServerAuditMode = import.meta.env.VITE_AUDIT_MODE === 'server'
+
 function App() {
   const [images, setImages] = useState<ImageFile[]>([])
   const [selectedImageId, setSelectedImageId] = useState<string | null>(null)
@@ -24,6 +27,11 @@ function App() {
   const [apiConfig, setApiConfig] = useState<APIConfig>(DEFAULT_API_CONFIG)
 
   useEffect(() => {
+    if (isServerAuditMode) {
+      localStorage.removeItem('apiConfig')
+      return
+    }
+
     const saved = localStorage.getItem('apiConfig')
     if (saved) {
       try {
@@ -35,6 +43,8 @@ function App() {
   }, [])
 
   const handleSaveConfig = (config: APIConfig) => {
+    if (isServerAuditMode) return
+
     const normalizedConfig = normalizeApiConfig(config)
     setApiConfig(normalizedConfig)
     localStorage.setItem('apiConfig', JSON.stringify(normalizedConfig))
@@ -96,12 +106,14 @@ function App() {
   const handleAudit = async () => {
     if (images.length === 0) return
 
-    if (!apiConfig.apiKey) {
+    if (!isServerAuditMode && !apiConfig.apiKey) {
       alert('未配置 API Key，请先点击右上角设置按钮')
       return
     }
 
-    const auditGateway = createLegacyAuditGateway(apiConfig)
+    const auditGateway = isServerAuditMode
+      ? createServerAuditGateway()
+      : createLegacyAuditGateway(apiConfig)
     setIsAuditing(true)
 
     const pendingImages = images.filter(img => img.status === 'pending' || img.status === 'error')
@@ -163,17 +175,19 @@ function App() {
             <h1>PackCheck - 包装合规审核</h1>
             <p>大健康行业产品包装文字合规性检测</p>
           </div>
-          <button
-            className="settings-icon-btn"
-            onClick={() => setShowSettings(true)}
-            title="API 设置"
-          >
-            ⚙️
-          </button>
+          {!isServerAuditMode && (
+            <button
+              className="settings-icon-btn"
+              onClick={() => setShowSettings(true)}
+              title="API 设置"
+            >
+              ⚙️
+            </button>
+          )}
         </div>
       </header>
 
-      {showSettings && (
+      {showSettings && !isServerAuditMode && (
         <Settings
           currentConfig={apiConfig}
           onSave={handleSaveConfig}

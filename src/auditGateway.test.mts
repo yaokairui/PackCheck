@@ -56,4 +56,6 @@ it('keeps the React application independent from the concrete audit transport', 
 
   strictEqual(appSource.includes("from './auditImage'"), false)
   strictEqual(appSource.includes('createLegacyAuditGateway'), true)
+  strictEqual(appSource.includes("import.meta.env.VITE_AUDIT_MODE === 'server'"), true)
+  strictEqual(appSource.includes("localStorage.removeItem('apiConfig')"), true)
 })
