@@ -21,7 +21,7 @@
   background: white;
   border-radius: 12px;
   width: 90%;
-  max-width: 600px;
+  max-width: 760px;
   max-height: 90vh;
   display: flex;
   flex-direction: column;
@@ -133,6 +133,213 @@
 .form-group input::placeholder,
 .form-group textarea::placeholder {
   color: #a0aec0;
+}
+
+.rule-editor {
+  margin: 1.75rem 0;
+}
+
+.rule-editor-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.rule-editor-heading h3 {
+  margin: 0;
+  color: #2d3748;
+  font-size: 1.05rem;
+}
+
+.rule-editor-heading p {
+  margin: 0.35rem 0 0;
+  color: #718096;
+  font-size: 0.85rem;
+}
+
+.add-rule-btn {
+  flex: 0 0 auto;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid #667eea;
+  border-radius: 6px;
+  color: #5a67d8;
+  background: white;
+  cursor: pointer;
+}
+
+.rule-editor-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.rule-transfer-btn {
+  display: inline-flex !important;
+  align-items: center;
+  margin: 0 !important;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid #cbd5e0;
+  border-radius: 6px;
+  color: #4a5568 !important;
+  background: white;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.82rem !important;
+  font-weight: 500 !important;
+}
+
+.rule-transfer-btn:hover {
+  border-color: #a0aec0;
+  background: #f7fafc;
+}
+
+.rule-transfer-btn input {
+  display: none;
+}
+
+.rule-transfer-status {
+  margin: -0.75rem 0 1.5rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 6px;
+  font-size: 0.85rem;
+}
+
+.rule-transfer-status.success {
+  color: #276749;
+  background: #f0fff4;
+  border: 1px solid #9ae6b4;
+}
+
+.rule-transfer-status.error {
+  color: #c53030;
+  background: #fff5f5;
+  border: 1px solid #feb2b2;
+}
+
+.rule-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.rule-card {
+  padding: 1rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  transition: opacity 0.2s, border-color 0.2s;
+}
+
+.rule-card.disabled {
+  opacity: 0.58;
+  background: #f7fafc;
+}
+
+.rule-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.rule-toggle {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0 !important;
+  font-size: 0.8rem !important;
+  cursor: pointer;
+}
+
+.rule-toggle input {
+  width: auto;
+}
+
+.severity-badge {
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.severity-badge.required {
+  color: #c53030;
+  background: #fff5f5;
+}
+
+.severity-badge.suggestion {
+  color: #b7791f;
+  background: #fffff0;
+}
+
+.rule-card strong {
+  color: #2d3748;
+  font-size: 0.92rem;
+}
+
+.rule-card > p {
+  margin: 0.4rem 0 0;
+  color: #718096;
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+
+.rule-card select {
+  padding: 0.35rem 0.5rem;
+  border: 1px solid #cbd5e0;
+  border-radius: 5px;
+  background: white;
+}
+
+.custom-rule-fields {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.custom-rule-fields input,
+.custom-rule-fields textarea {
+  width: 100%;
+  padding: 0.65rem;
+  border: 1px solid #cbd5e0;
+  border-radius: 6px;
+  font: inherit;
+}
+
+.delete-rule-btn {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  color: #c53030;
+  background: transparent;
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.custom-instructions {
+  margin-top: 1.75rem;
+}
+
+@media (max-width: 680px) {
+  .rule-list {
+    grid-template-columns: 1fr;
+  }
+
+  .rule-editor-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .add-rule-btn {
+    align-self: flex-start;
+  }
+
+  .rule-editor-actions {
+    flex-wrap: wrap;
+  }
 }
 
 .help-text {

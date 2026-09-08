@@ -1,8 +1,11 @@
+import { DEFAULT_RULES, normalizeAuditRules, type AuditRule } from './auditRules.ts'
+
 export interface APIConfig {
   baseUrl: string
   apiKey: string
   model: string
-  prompt: string
+  rules: AuditRule[]
+  customInstructions: string
 }
 
 export const DEFAULT_AUDIT_PROMPT = `你是大健康行业产品包装合规审核专家。请审核图片中的包装文字，检查：
@@ -33,7 +36,8 @@ export const DEFAULT_API_CONFIG: APIConfig = {
   baseUrl: 'https://api.deepseek.com/v1',
   apiKey: '',
   model: 'deepseek-v4-flash-vision-exp',
-  prompt: DEFAULT_AUDIT_PROMPT,
+  rules: DEFAULT_RULES.map(rule => ({ ...rule })),
+  customInstructions: '',
 }
 
 function nonBlankString(value: unknown, fallback: string): string {
@@ -45,10 +49,16 @@ export function normalizeApiConfig(value: unknown): APIConfig {
     ? value as Record<string, unknown>
     : {}
 
+  const legacyPrompt = nonBlankString(saved.prompt, '')
+  const customInstructions = nonBlankString(saved.customInstructions, '') || (
+    legacyPrompt && legacyPrompt !== DEFAULT_AUDIT_PROMPT.trim() ? legacyPrompt : ''
+  )
+
   return {
     baseUrl: nonBlankString(saved.baseUrl, DEFAULT_API_CONFIG.baseUrl),
     apiKey: nonBlankString(saved.apiKey, DEFAULT_API_CONFIG.apiKey),
     model: nonBlankString(saved.model, DEFAULT_API_CONFIG.model),
-    prompt: nonBlankString(saved.prompt, DEFAULT_API_CONFIG.prompt),
+    rules: normalizeAuditRules(saved.rules),
+    customInstructions,
   }
 }

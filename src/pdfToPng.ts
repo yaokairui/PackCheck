@@ -1,11 +1,6 @@
-import { GlobalWorkerOptions, getDocument } from 'pdfjs-dist'
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-
 const MIN_SHORT_EDGE = 1600
 const MAX_LONG_EDGE = 4096
 const MIN_RENDER_SCALE = 2
-
-GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
 function renderScale(width: number, height: number): number {
   const shortEdge = Math.min(width, height)
@@ -27,7 +22,13 @@ function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
 }
 
 export async function convertPdfFirstPageToPng(file: File): Promise<File> {
-  const loadingTask = getDocument({ data: new Uint8Array(await file.arrayBuffer()) })
+  const [pdfjs, workerModule] = await Promise.all([
+    import('pdfjs-dist'),
+    import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+  ])
+  pdfjs.GlobalWorkerOptions.workerSrc = workerModule.default
+
+  const loadingTask = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) })
 
   try {
     const pdf = await loadingTask.promise

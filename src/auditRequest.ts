@@ -1,4 +1,5 @@
 import type { APIConfig } from './apiConfig.ts'
+import { buildAuditPrompt } from './auditRules.ts'
 
 interface AuditRequest {
   url: string
@@ -25,7 +26,7 @@ export function buildAuditRequest(
       messages: [{
         role: 'user',
         content: [
-          { type: 'text', text: config.prompt },
+          { type: 'text', text: buildAuditPrompt(config.rules, config.customInstructions) },
           { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
         ],
       }],

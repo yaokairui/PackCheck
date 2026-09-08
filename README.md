@@ -22,11 +22,8 @@
 npm install
 ```
 
-2. 配置 API Key：
-创建 `.env` 文件：
-```
-DEEPSEEK_API_KEY=your_api_key_here
-```
+2. 配置审核服务：
+启动应用后点击右上角设置按钮，填写 API Base URL、API Key 和支持视觉能力的模型名称。配置保存在本机 localStorage 中。设置页还可以启停内置规则、添加自定义规则、填写额外审核要求，以及导入或导出规则模板。导出的模板不包含 API Key 等连接配置。
 
 3. 开发模式：
 ```bash
@@ -41,8 +38,8 @@ npm run build:electron
 
 ## 使用说明
 
-1. 点击"选择包装图片"上传产品包装照片
-2. 点击"开始审核"等待 AI 分析
+1. 点击“选择包装图片（可多选）”上传常见图片、PDF，或保存了 PDF 兼容数据的 AI 文件
+2. 点击“开始批量审核”等待 AI 分析
 3. 查看审核结果：
    - ❌ 必须修改的问题（违规项）
    - 💡 优化建议（非强制）
@@ -72,9 +69,11 @@ PackCheck/
 ├── src/              # React 前端
 │   ├── App.tsx       # 主组件
 │   ├── App.css       # 样式
+│   ├── Settings.tsx  # API 与规则设置
+│   ├── RuleEditor.tsx # 审核规则编辑器
 │   ├── main.tsx      # 入口
 │   └── index.css     # 全局样式
 ├── package.json
-├── vite.config.ts
+├── vite.config.mts
 └── tsconfig.json
 ```

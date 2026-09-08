@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import './Settings.css'
 import { DEFAULT_API_CONFIG, type APIConfig } from './apiConfig'
+import RuleEditor from './RuleEditor'
+import { parseRuleTemplate, serializeRuleTemplate } from './ruleTransfer'
 
 interface SettingsProps {
   onClose: () => void
@@ -10,6 +12,10 @@ interface SettingsProps {
 
 function Settings({ onClose, onSave, currentConfig }: SettingsProps) {
   const [config, setConfig] = useState<APIConfig>(currentConfig)
+  const [transferStatus, setTransferStatus] = useState<{
+    kind: 'success' | 'error'
+    message: string
+  } | null>(null)
 
   const handleSave = () => {
     onSave(config)
@@ -17,8 +23,46 @@ function Settings({ onClose, onSave, currentConfig }: SettingsProps) {
   }
 
   const handleReset = () => {
-    setConfig({ ...DEFAULT_API_CONFIG, apiKey: config.apiKey })
+    setConfig({
+      ...DEFAULT_API_CONFIG,
+      apiKey: config.apiKey,
+      rules: DEFAULT_API_CONFIG.rules.map(rule => ({ ...rule })),
+    })
+    setTransferStatus(null)
   }
+
+  const handleExport = () => {
+    const blob = new Blob([serializeRuleTemplate(config)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    const date = new Date().toISOString().slice(0, 10)
+    anchor.href = url
+    anchor.download = `packcheck-rules-${date}.json`
+    anchor.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
+    setTransferStatus({ kind: 'success', message: '规则模板已导出，文件不包含 API Key。' })
+  }
+
+  const handleImport = async (file: File) => {
+    try {
+      const template = parseRuleTemplate(await file.text())
+      setConfig(current => ({ ...current, ...template }))
+      setTransferStatus({
+        kind: 'success',
+        message: `已导入 ${template.rules.length} 条规则；点击“保存配置”后生效。`,
+      })
+    } catch (error) {
+      setTransferStatus({
+        kind: 'error',
+        message: error instanceof Error ? error.message : '规则模板导入失败',
+      })
+    }
+  }
+
+  const hasIncompleteCustomRule = config.rules.some(rule => (
+    !rule.builtin && (!rule.name.trim() || !rule.instruction.trim())
+  ))
+  const hasAuditInstructions = config.rules.some(rule => rule.enabled) || Boolean(config.customInstructions.trim())
 
   return (
     <div className="settings-overlay" onClick={onClose}>
@@ -47,23 +91,6 @@ function Settings({ onClose, onSave, currentConfig }: SettingsProps) {
           </div>
 
           <div className="form-group">
-            <label htmlFor="prompt">
-              审核 Prompt
-              <span className="label-required">*</span>
-            </label>
-            <textarea
-              id="prompt"
-              value={config.prompt}
-              onChange={e => setConfig({ ...config, prompt: e.target.value })}
-              rows={14}
-              placeholder="输入审核角色、规则和返回格式"
-            />
-            <small className="help-text">
-              可按品类补充规则；请保留 JSON 返回结构，便于整理审核结果。
-            </small>
-          </div>
-
-          <div className="form-group">
             <label htmlFor="apiKey">
               API Key
               <span className="label-required">*</span>
@@ -79,6 +106,33 @@ function Settings({ onClose, onSave, currentConfig }: SettingsProps) {
               <a href="https://platform.deepseek.com/" target="_blank" rel="noopener noreferrer">
                 获取 DeepSeek API Key
               </a>
+            </small>
+          </div>
+
+          <RuleEditor
+            rules={config.rules}
+            onChange={rules => setConfig({ ...config, rules })}
+            onExport={handleExport}
+            onImport={handleImport}
+          />
+
+          {transferStatus && (
+            <div className={`rule-transfer-status ${transferStatus.kind}`} role="status">
+              {transferStatus.message}
+            </div>
+          )}
+
+          <div className="form-group custom-instructions">
+            <label htmlFor="customInstructions">自定义补充要求</label>
+            <textarea
+              id="customInstructions"
+              value={config.customInstructions}
+              onChange={event => setConfig({ ...config, customInstructions: event.target.value })}
+              rows={5}
+              placeholder="例如：额外检查儿童适用年龄和食品过敏原标识"
+            />
+            <small className="help-text">
+              可选。旧版本保存的自定义 Prompt 会自动迁移到这里。
             </small>
           </div>
 
@@ -120,7 +174,7 @@ function Settings({ onClose, onSave, currentConfig }: SettingsProps) {
             <button
               className="btn-primary"
               onClick={handleSave}
-              disabled={!config.apiKey.trim() || !config.prompt.trim()}
+              disabled={!config.apiKey.trim() || hasIncompleteCustomRule || !hasAuditInstructions}
             >
               保存配置
             </button>
