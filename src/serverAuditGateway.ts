@@ -154,7 +154,7 @@ export function createServerAuditGateway(baseUrl = configuredApiUrl()): AuditGat
         }
         return result
       } catch (error) {
-        return { success: false, error: error instanceof Error ? error.message : '网络请求失败' }
+        return { success: false, error: 'PackCheck 服务器暂时无法连接，请检查公司网络或联系管理员。' }
       }
     },
   }
