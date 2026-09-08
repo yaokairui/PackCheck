@@ -1,0 +1,23 @@
+export interface ApiConfig {
+  port: number
+  databaseUrl: string
+}
+
+type ApiEnvironment = Readonly<Record<string, string | undefined>>
+
+const DEFAULT_API_PORT = 4310
+
+export function loadApiConfig(env: ApiEnvironment): ApiConfig {
+  const databaseUrl = env.DATABASE_URL?.trim()
+  if (!databaseUrl) {
+    throw new Error('DATABASE_URL must be configured')
+  }
+
+  const rawPort = env.API_PORT ?? String(DEFAULT_API_PORT)
+  const port = Number(rawPort)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('API_PORT must be an integer between 1 and 65535')
+  }
+
+  return { port, databaseUrl }
+}

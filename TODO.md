@@ -9,10 +9,13 @@
 - ✅ 内部网页版基础边界完成
   - [x] 传输无关的 `AuditGateway` 审核契约
   - [x] 临时 `createLegacyAuditGateway` 兼容适配器
-- [ ] 下一阶段：服务端 API / PostgreSQL
-  - [ ] 接入 PackCheck 服务端 API
-  - [ ] 使用 PostgreSQL 保存服务端审核记录
-  - [ ] 共享历史、登录、部署与服务端安全收尾
+- ✅ 服务端 API / PostgreSQL 基础设施已完成
+  - [x] PackCheck API 健康检查端点
+  - [x] PostgreSQL 共享 schema 与事务化迁移
+  - [x] 本地 Docker Compose 数据库启动流程
+  - [ ] 将 React/Electron UI 从 legacy gateway 切换到 PackCheck API
+  - [ ] 使用 PostgreSQL 保存并提供共享审核历史
+  - [ ] 登录、部署与服务端安全收尾
 
 ## 迭代 v0.2.0 - 配置增强
 
@@ -39,7 +42,7 @@
    - [x] 规则导入/导出
 
 4. **历史记录** 🔜 待开发
-   - [ ] 本地 SQLite 数据库
+   - [ ] 接入服务端 PostgreSQL 共享审核历史
    - [ ] 审核历史列表
    - [ ] 历史结果详情查看
    - [ ] 历史记录搜索/筛选
