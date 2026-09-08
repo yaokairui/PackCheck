@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import Settings from './Settings'
 import './App.css'
-import { auditImage } from './auditImage'
+import { createLegacyAuditGateway } from './auditGateway'
 import { fileHasPdfHeader, shouldConvertToPng } from './pdfFileDetection'
 import { convertPdfFirstPageToPng } from './pdfToPng'
 import { parseAuditResult, type AuditResult } from './auditResult'
@@ -101,6 +101,7 @@ function App() {
       return
     }
 
+    const auditGateway = createLegacyAuditGateway(apiConfig)
     setIsAuditing(true)
 
     const pendingImages = images.filter(img => img.status === 'pending' || img.status === 'error')
@@ -121,11 +122,10 @@ function App() {
           reader.readAsDataURL(image.file)
         })
 
-        const response = await auditImage(base64, apiConfig, image.file.type || 'image/png') as {
-          success: boolean
-          data?: AuditResult
-          error?: string
-        }
+        const response = await auditGateway.audit({
+          imageBase64: base64,
+          mimeType: image.file.type || 'image/png',
+        })
 
         if (response.success && response.data) {
           const result = parseAuditResult(response.data)
