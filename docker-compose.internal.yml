@@ -1,0 +1,33 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-packcheck}
+      POSTGRES_USER: ${POSTGRES_USER:-packcheck}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - packcheck-internal-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  packcheck-api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment:
+      API_PORT: 4310
+      DATABASE_URL: postgresql://${POSTGRES_USER:-packcheck}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-packcheck}
+      AI_BASE_URL: ${AI_BASE_URL:?set AI_BASE_URL}
+      AI_MODEL: ${AI_MODEL:?set AI_MODEL}
+      AI_API_KEY: ${AI_API_KEY:?set AI_API_KEY}
+      CORS_ORIGIN: ${CORS_ORIGIN:-null}
+    ports:
+      - "4310:4310"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+volumes:
+  packcheck-internal-postgres:
