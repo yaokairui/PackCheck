@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { deepStrictEqual, strictEqual } from 'node:assert'
 import { describe, it } from 'node:test'
 import type { APIConfig } from './apiConfig.ts'
@@ -48,4 +49,11 @@ describe('createLegacyAuditGateway', () => {
 
     deepStrictEqual(response, { success: false, error: '模型服务暂时不可用' })
   })
+})
+
+it('keeps the React application independent from the concrete audit transport', async () => {
+  const appSource = await readFile(new URL('./App.tsx', import.meta.url), 'utf8')
+
+  strictEqual(appSource.includes("from './auditImage'"), false)
+  strictEqual(appSource.includes('createLegacyAuditGateway'), true)
 })
