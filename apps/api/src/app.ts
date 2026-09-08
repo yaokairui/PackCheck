@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from 'fastify'
 
 import type { ServerAuditInput, ServerAuditResponse } from './auditService.ts'
+import type { AuditHistoryStore } from './auditHistory.ts'
 
 const MAX_IMAGE_BASE64_LENGTH = 10 * 1024 * 1024
 const MAX_BODY_LENGTH = 12 * 1024 * 1024
@@ -14,6 +15,7 @@ export interface AppDependencies {
   checkDatabase: () => Promise<boolean>
   closeDatabase?: () => Promise<void>
   audit?: AuditService
+  history?: AuditHistoryStore
   corsOrigin?: string
 }
 
@@ -25,7 +27,7 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
     const origin = request.headers.origin
     if (origin === corsOrigin) {
       reply.header('Access-Control-Allow-Origin', corsOrigin)
-      reply.header('Access-Control-Allow-Methods', 'POST, OPTIONS')
+      reply.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
       reply.header('Access-Control-Allow-Headers', 'Content-Type')
       reply.header('Vary', 'Origin')
     }
@@ -68,10 +70,53 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
       return reply.code(400).send({ success: false, error: 'Invalid audit input' })
     }
 
+    const originalFilename = typeof input.originalFilename === 'string' && input.originalFilename.trim()
+      ? input.originalFilename.trim().slice(0, 255)
+      : '未命名文件'
+    const auditInput: ServerAuditInput = {
+      imageBase64,
+      mimeType,
+      ...(typeof input.originalFilename === 'string' && input.originalFilename.trim() ? { originalFilename } : {}),
+    }
     const result = deps.audit
-      ? await deps.audit.audit({ imageBase64, mimeType })
+      ? await deps.audit.audit(auditInput)
       : { success: false, error: 'Audit service unavailable' }
+
+    if (deps.history) {
+      try {
+        const history = await deps.history.record({
+          originalFilename,
+          mediaType: mimeType,
+          fileSize: Math.floor((imageBase64.length * 3) / 4) - (imageBase64.endsWith('==') ? 2 : imageBase64.endsWith('=') ? 1 : 0),
+          response: result,
+        })
+        return reply.code(result.success ? 200 : 502).send({ ...result, historyId: history.id })
+      } catch {
+        return reply.code(500).send({ success: false, error: 'Audit history persistence failed' })
+      }
+    }
+
     return reply.code(result.success ? 200 : 502).send(result)
+  })
+
+  app.get('/api/audits', async (request, reply) => {
+    if (!deps.history) return reply.code(503).send({ success: false, error: 'Audit history unavailable' })
+    const query = request.query as { page?: string; pageSize?: string }
+    const page = Number(query.page ?? '1')
+    const pageSize = Number(query.pageSize ?? '20')
+    if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+      return reply.code(400).send({ success: false, error: 'Invalid pagination' })
+    }
+    return reply.code(200).send({ success: true, data: await deps.history.list({ page, pageSize }) })
+  })
+
+  app.get('/api/audits/:id', async (request, reply) => {
+    if (!deps.history) return reply.code(503).send({ success: false, error: 'Audit history unavailable' })
+    const { id } = request.params as { id?: string }
+    if (!id || id.length > 100) return reply.code(400).send({ success: false, error: 'Invalid audit id' })
+    const item = await deps.history.get(id)
+    if (!item) return reply.code(404).send({ success: false, error: 'Audit history item not found' })
+    return reply.code(200).send({ success: true, data: item })
   })
 
   if (deps.closeDatabase) {

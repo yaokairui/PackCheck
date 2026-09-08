@@ -7,6 +7,8 @@ test('loads API port and database URL from environment', () => {
   deepStrictEqual(loadApiConfig({ API_PORT: '4310', DATABASE_URL: 'postgres://local/test' }), {
     port: 4310,
     databaseUrl: 'postgres://local/test',
+    internalOrganizationId: '00000000-0000-0000-0000-000000000001',
+    internalUserId: '00000000-0000-0000-0000-000000000002',
   })
 })
 

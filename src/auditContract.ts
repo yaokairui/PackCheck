@@ -1,6 +1,7 @@
 export interface AuditInput {
   imageBase64: string
   mimeType: string
+  originalFilename?: string
 }
 
 export interface AuditResponse {

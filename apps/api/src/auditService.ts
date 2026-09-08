@@ -11,6 +11,7 @@ export interface AiConfig {
 export interface ServerAuditInput {
   imageBase64: string
   mimeType: string
+  originalFilename?: string
 }
 
 export interface ServerAuditResponse {

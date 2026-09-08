@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import Settings from './Settings'
 import './App.css'
 import { createLegacyAuditGateway } from './auditGateway'
-import { createServerAuditGateway } from './serverAuditGateway'
+import { createServerAuditGateway, fetchServerHistory, fetchServerHistoryItem, type ServerHistoryItem } from './serverAuditGateway'
 import { fileHasPdfHeader, shouldConvertToPng } from './pdfFileDetection'
 import { convertPdfFirstPageToPng } from './pdfToPng'
 import { parseAuditResult, type AuditResult } from './auditResult'
@@ -25,6 +25,9 @@ function App() {
   const [isAuditing, setIsAuditing] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [apiConfig, setApiConfig] = useState<APIConfig>(DEFAULT_API_CONFIG)
+  const [history, setHistory] = useState<ServerHistoryItem[]>([])
+  const [historyDetail, setHistoryDetail] = useState<ServerHistoryItem | null>(null)
+  const [historyError, setHistoryError] = useState<string | null>(null)
 
   useEffect(() => {
     if (isServerAuditMode) {
@@ -40,6 +43,13 @@ function App() {
         // 忽略解析错误
       }
     }
+  }, [])
+
+  useEffect(() => {
+    if (!isServerAuditMode) return
+    fetchServerHistory()
+      .then(result => setHistory(result.items))
+      .catch(error => setHistoryError(error instanceof Error ? error.message : '历史记录加载失败'))
   }, [])
 
   const handleSaveConfig = (config: APIConfig) => {
@@ -137,6 +147,7 @@ function App() {
         const response = await auditGateway.audit({
           imageBase64: base64,
           mimeType: image.file.type || 'image/png',
+          originalFilename: image.file.name,
         })
 
         if (response.success && response.data) {
@@ -146,6 +157,9 @@ function App() {
               ? { ...img, status: 'completed' as const, result }
               : img
           ))
+          if (isServerAuditMode) {
+            fetchServerHistory().then(result => setHistory(result.items)).catch(() => undefined)
+          }
         } else {
           setImages(prev => prev.map(img =>
             img.id === image.id
@@ -196,6 +210,42 @@ function App() {
       )}
 
       <main className="main">
+        {isServerAuditMode && (
+          <section className="history-section">
+            <div className="result-header">
+              <h2>共享审核历史</h2>
+              <button
+                className="clear-btn"
+                onClick={() => fetchServerHistory().then(result => setHistory(result.items)).catch(error => setHistoryError(error instanceof Error ? error.message : '历史记录加载失败'))}
+              >刷新</button>
+            </div>
+            {historyError && <div className="error-box">{historyError}</div>}
+            {history.length === 0 && !historyError && <p className="history-empty">暂无共享审核记录</p>}
+            {history.length > 0 && (
+              <div className="history-list">
+                {history.map(item => (
+                  <button
+                    key={item.id}
+                    className="history-item"
+                    onClick={() => fetchServerHistoryItem(item.id).then(setHistoryDetail).catch(error => setHistoryError(error instanceof Error ? error.message : '历史记录加载失败'))}
+                  >
+                    <span>{item.originalFilename}</span>
+                    <span>{item.status === 'completed' ? '✅ 已完成' : '❌ 失败'} · {new Date(item.createdAt).toLocaleString()}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {historyDetail && (
+              <div className="history-detail">
+                <h3>历史结果：{historyDetail.originalFilename}</h3>
+                {historyDetail.errorMessage
+                  ? <div className="error-box">{historyDetail.errorMessage}</div>
+                  : <pre className="corrected-text">{JSON.stringify(historyDetail.result, null, 2)}</pre>}
+              </div>
+            )}
+          </section>
+        )}
+
         <div className="upload-section">
           <label htmlFor="image-input" className="upload-btn">
             选择包装图片（可多选）

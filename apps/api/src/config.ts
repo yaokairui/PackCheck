@@ -1,6 +1,8 @@
 export interface ApiConfig {
   port: number
   databaseUrl: string
+  internalOrganizationId?: string
+  internalUserId?: string
 }
 
 export interface AiEnvironmentConfig {
@@ -14,6 +16,8 @@ type ApiEnvironment = Readonly<Record<string, string | undefined>>
 
 const DEFAULT_API_PORT = 4310
 const DEFAULT_CORS_ORIGIN = 'http://localhost:5173'
+export const DEFAULT_INTERNAL_ORGANIZATION_ID = '00000000-0000-0000-0000-000000000001'
+export const DEFAULT_INTERNAL_USER_ID = '00000000-0000-0000-0000-000000000002'
 
 export function loadApiConfig(env: ApiEnvironment): ApiConfig {
   const databaseUrl = env.DATABASE_URL?.trim()
@@ -27,7 +31,12 @@ export function loadApiConfig(env: ApiEnvironment): ApiConfig {
     throw new Error('API_PORT must be an integer between 1 and 65535')
   }
 
-  return { port, databaseUrl }
+  return {
+    port,
+    databaseUrl,
+    internalOrganizationId: env.INTERNAL_ORGANIZATION_ID?.trim() || DEFAULT_INTERNAL_ORGANIZATION_ID,
+    internalUserId: env.INTERNAL_USER_ID?.trim() || DEFAULT_INTERNAL_USER_ID,
+  }
 }
 
 export function loadAiConfig(env: ApiEnvironment): AiEnvironmentConfig {

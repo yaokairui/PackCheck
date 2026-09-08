@@ -2,8 +2,9 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { createApp } from './app.ts'
-import { loadAiConfig, loadApiConfig, loadCorsOrigin } from './config.ts'
+import { DEFAULT_INTERNAL_ORGANIZATION_ID, DEFAULT_INTERNAL_USER_ID, loadAiConfig, loadApiConfig, loadCorsOrigin } from './config.ts'
 import { createOpenAiAuditService } from './auditService.ts'
+import { createPgAuditHistoryStore } from './auditHistory.ts'
 import { createDbPool } from './db.ts'
 import { runMigrationsWithRetry } from './startup.ts'
 
@@ -28,6 +29,10 @@ export async function startServer(): Promise<void> {
     checkDatabase: database.checkDatabase,
     closeDatabase: database.close,
     audit: createOpenAiAuditService(aiConfig),
+    history: createPgAuditHistoryStore(database.pool, {
+      organizationId: config.internalOrganizationId ?? DEFAULT_INTERNAL_ORGANIZATION_ID,
+      userId: config.internalUserId ?? DEFAULT_INTERNAL_USER_ID,
+    }),
     corsOrigin: loadCorsOrigin(process.env),
   })
 

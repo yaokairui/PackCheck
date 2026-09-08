@@ -79,6 +79,49 @@ test('accepts an audit request and returns the parsed provider result', async ()
   }
 })
 
+test('persists successful audits and serves shared history routes', async () => {
+  const recorded: unknown[] = []
+  const item = {
+    id: 'item-1',
+    batchId: 'batch-1',
+    originalFilename: 'box.png',
+    mediaType: 'image/png',
+    fileSize: 5,
+    status: 'completed' as const,
+    result: successfulAudit.data,
+    createdAt: '2026-09-08T00:00:00.000Z',
+  }
+  const app = await createApp({
+    checkDatabase: async () => true,
+    audit: { audit: async () => successfulAudit },
+    history: {
+      record: async input => { recorded.push(input); return { id: item.id, batchId: item.batchId } },
+      list: async options => ({ items: [item], total: 1, ...options }),
+      get: async id => id === item.id ? item : null,
+    },
+  })
+
+  try {
+    const createResponse = await app.inject({
+      method: 'POST',
+      url: '/api/audits',
+      payload: { imageBase64: 'aGVsbG8=', mimeType: 'image/png', originalFilename: 'box.png' },
+    })
+    strictEqual(createResponse.statusCode, 200)
+    strictEqual(createResponse.json().historyId, item.id)
+    strictEqual((recorded[0] as { originalFilename: string }).originalFilename, 'box.png')
+
+    const listResponse = await app.inject({ method: 'GET', url: '/api/audits?page=1&pageSize=10' })
+    strictEqual(listResponse.statusCode, 200)
+    deepStrictEqual(listResponse.json().data.items, [item])
+    const detailResponse = await app.inject({ method: 'GET', url: `/api/audits/${item.id}` })
+    strictEqual(detailResponse.statusCode, 200)
+    deepStrictEqual(detailResponse.json().data, item)
+  } finally {
+    await app.close()
+  }
+})
+
 test('rejects an audit request with missing image input', async () => {
   let called = false
   const app = await createApp({
@@ -117,7 +160,7 @@ test('allows the configured development origin to preflight the audit route', as
 
     strictEqual(response.statusCode, 204)
     strictEqual(response.headers['access-control-allow-origin'], 'http://localhost:5173')
-    strictEqual(response.headers['access-control-allow-methods'], 'POST, OPTIONS')
+    strictEqual(response.headers['access-control-allow-methods'], 'GET, POST, OPTIONS')
     strictEqual(response.headers['access-control-allow-headers'], 'Content-Type')
   } finally {
     await app.close()
