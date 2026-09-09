@@ -1,190 +1,231 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
+import Settings from './Settings'
 import './App.css'
+import { createLegacyAuditGateway } from './auditGateway'
+import { createServerAuditGateway, fetchServerHistory, fetchServerHistoryItem, saveServerAuditFeedback, type ServerHistoryItem } from './serverAuditGateway'
+import { fileHasPdfHeader, shouldConvertToPng } from './pdfFileDetection'
+import { convertPdfFirstPageToPng } from './pdfToPng'
+import { parseAuditResult, type AuditResult } from './auditResult'
+import { DEFAULT_API_CONFIG, normalizeApiConfig, type APIConfig } from './apiConfig'
+import { AppShell, type AppPage } from './components/app-shell'
+import { AuditWorkbench, type AuditFileItem } from './components/audit/audit-workbench'
+import { HistoryPage } from './components/history/history-page'
+import { RulesPage } from './components/rules/rules-page'
+import { friendlyUiError } from './uiError'
+import { validateAiConfig } from './aiConfigValidation'
+import { downloadAuditExport, type AuditFeedbackInput } from './auditFeedback'
 
-interface Violation {
-  type: string
-  text: string
-  issue: string
-  suggestion: string
-}
+interface ImageFile extends AuditFileItem { result?: AuditResult }
 
-interface Suggestion {
-  type: string
-  text: string
-  suggestion: string
-}
-
-interface AuditResult {
-  violations: Violation[]
-  suggestions: Suggestion[]
-  correctedText?: string
-  rawResponse?: string
-}
-
-declare global {
-  interface Window {
-    electronAPI: {
-      auditImage: (imageBase64: string) => Promise<{
-        success: boolean
-        data?: AuditResult
-        error?: string
-      }>
-    }
-  }
-}
+const isServerAuditMode = import.meta.env.VITE_AUDIT_MODE === 'server'
 
 function App() {
-  const [imagePreview, setImagePreview] = useState<string | null>(null)
+  const [images, setImages] = useState<ImageFile[]>([])
+  const [activePage, setActivePage] = useState<AppPage>('audit')
+  const [selectedImageId, setSelectedImageId] = useState<string | null>(null)
   const [isAuditing, setIsAuditing] = useState(false)
-  const [auditResult, setAuditResult] = useState<AuditResult | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-
-    const reader = new FileReader()
-    reader.onload = () => {
-      const dataUrl = reader.result as string
-      setImagePreview(dataUrl)
-      setAuditResult(null)
-      setError(null)
-    }
-    reader.readAsDataURL(file)
+  const [showSettings, setShowSettings] = useState(false)
+  const [apiConfig, setApiConfig] = useState<APIConfig>(DEFAULT_API_CONFIG)
+  const [history, setHistory] = useState<ServerHistoryItem[]>([])
+  const [historyDetail, setHistoryDetail] = useState<ServerHistoryItem | null>(null)
+  const [historyError, setHistoryError] = useState<string | null>(null)
+  const [historySearch, setHistorySearch] = useState('')
+  const [historyStatus, setHistoryStatus] = useState<'all' | 'completed' | 'failed'>('all')
+  const exportHistory = () => {
+    if (history.length === 0) return
+    const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`
+    const rows = [['文件名', '状态', '类型', '大小（字节）', '审核时间'], ...history.map(item => [item.originalFilename, item.status === 'completed' ? '已完成' : '失败', item.mediaType, item.fileSize, new Date(item.createdAt).toLocaleString()])]
+    const blob = new Blob(['\uFEFF' + rows.map(row => row.map(escape).join(',')).join('\n')], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a'); link.href = url; link.download = `packcheck-history-${new Date().toISOString().slice(0, 10)}.csv`; link.click(); URL.revokeObjectURL(url)
   }
+
+  useEffect(() => {
+    if (isServerAuditMode) {
+      localStorage.removeItem('apiConfig')
+      return
+    }
+
+    const saved = localStorage.getItem('apiConfig')
+    if (saved) {
+      try {
+        setApiConfig(normalizeApiConfig(JSON.parse(saved)))
+      } catch {
+        // 忽略解析错误
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isServerAuditMode) return
+    fetchServerHistory(undefined, 1, 20, { search: historySearch, status: historyStatus === 'all' ? undefined : historyStatus })
+      .then(result => setHistory(result.items))
+      .catch(error => setHistoryError(friendlyUiError(error, '历史记录加载失败')))
+  }, [historySearch, historyStatus])
+
+  const handleSaveConfig = (config: APIConfig) => {
+    if (isServerAuditMode) return
+
+    const normalizedConfig = normalizeApiConfig(config)
+    setApiConfig(normalizedConfig)
+    localStorage.setItem('apiConfig', JSON.stringify(normalizedConfig))
+  }
+
+  const handleFiles = async (files: File[]) => {
+    if (files.length === 0) return
+
+    const newImages: ImageFile[] = []
+    const conversionErrors: string[] = []
+
+    for (const originalFile of files) {
+      try {
+        const hasPdfHeader = await fileHasPdfHeader(originalFile)
+        const isAi = originalFile.name.toLowerCase().endsWith('.ai')
+        const isPdf = originalFile.name.toLowerCase().endsWith('.pdf') || originalFile.type === 'application/pdf'
+
+        if (isAi && !hasPdfHeader) {
+          conversionErrors.push(`${originalFile.name}：无法识别此 AI 文件，请导出 PNG 后重试`)
+          continue
+        }
+
+        if (isPdf && !hasPdfHeader) {
+          conversionErrors.push(`${originalFile.name}：不是有效的 PDF 文件`)
+          continue
+        }
+
+        const file = shouldConvertToPng(originalFile, hasPdfHeader)
+          ? await convertPdfFirstPageToPng(originalFile)
+          : originalFile
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`
+        newImages.push({
+          id,
+          file,
+          preview: URL.createObjectURL(file),
+          status: 'pending',
+        })
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : '转换失败'
+        conversionErrors.push(`${originalFile.name}：${reason}`)
+      }
+    }
+
+    if (newImages.length > 0) {
+      setImages(prev => [...prev, ...newImages])
+      if (!selectedImageId) {
+        setSelectedImageId(newImages[0].id)
+      }
+    }
+
+    if (conversionErrors.length > 0) {
+      alert(conversionErrors.join('\n'))
+    }
+
+  }
+
+  const refreshHistory = () => {
+    setHistoryError(null)
+    fetchServerHistory(undefined, 1, 20, { search: historySearch, status: historyStatus === 'all' ? undefined : historyStatus })
+      .then(result => setHistory(result.items))
+      .catch(error => setHistoryError(friendlyUiError(error, '历史记录加载失败')))
+  }
+
+  useEffect(() => {
+    document.getElementById('page-heading')?.focus()
+  }, [activePage])
 
   const handleAudit = async () => {
-    if (!imagePreview) return
+    if (images.length === 0) return
 
-    setIsAuditing(true)
-    setError(null)
-
-    try {
-      const base64 = imagePreview.split(',')[1]
-      const response = await window.electronAPI.auditImage(base64)
-
-      if (response.success && response.data) {
-        setAuditResult(response.data)
-      } else {
-        setError(response.error || '审核失败')
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '未知错误')
-    } finally {
-      setIsAuditing(false)
+    const aiValidation = validateAiConfig(apiConfig)
+    if (!isServerAuditMode && !aiValidation.valid) {
+      alert(aiValidation.errors.apiKey || aiValidation.errors.baseUrl || aiValidation.errors.model || '请先检查 AI 配置')
+      setShowSettings(true)
+      return
     }
+
+    const auditGateway = isServerAuditMode
+      ? createServerAuditGateway()
+      : createLegacyAuditGateway(apiConfig)
+    setIsAuditing(true)
+
+    const pendingImages = images.filter(img => img.status === 'pending' || img.status === 'error')
+
+    for (const image of pendingImages) {
+      setImages(prev => prev.map(img =>
+        img.id === image.id ? { ...img, status: 'auditing' as const } : img
+      ))
+
+      try {
+        const reader = new FileReader()
+        const base64 = await new Promise<string>((resolve, reject) => {
+          reader.onload = () => {
+            const dataUrl = reader.result as string
+            resolve(dataUrl.split(',')[1])
+          }
+          reader.onerror = reject
+          reader.readAsDataURL(image.file)
+        })
+
+        const response = await auditGateway.audit({
+          imageBase64: base64,
+          mimeType: image.file.type || 'image/png',
+          originalFilename: image.file.name,
+        })
+
+        if (response.success && response.data) {
+          const result = parseAuditResult(response.data)
+          setImages(prev => prev.map(img =>
+            img.id === image.id
+              ? { ...img, status: 'completed' as const, result, auditId: response.historyId, auditTime: new Date().toISOString(), feedback: null }
+              : img
+          ))
+          if (isServerAuditMode) {
+            fetchServerHistory().then(result => setHistory(result.items)).catch(() => undefined)
+          }
+        } else {
+          setImages(prev => prev.map(img =>
+            img.id === image.id
+              ? { ...img, status: 'error' as const, error: response.error || '审核失败' }
+              : img
+          ))
+        }
+      } catch (err) {
+        setImages(prev => prev.map(img =>
+          img.id === image.id
+            ? { ...img, status: 'error' as const, error: err instanceof Error ? err.message : '未知错误' }
+            : img
+        ))
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 500))
+    }
+
+    setIsAuditing(false)
   }
 
-  return (
-    <div className="app">
-      <header className="header">
-        <h1>PackCheck - 包装合规审核</h1>
-        <p>大健康行业产品包装文字合规性检测</p>
-      </header>
+  const clearImages = () => { images.forEach(image => URL.revokeObjectURL(image.preview)); setImages([]); setSelectedImageId(null) }
 
-      <main className="main">
-        <div className="upload-section">
-          <label htmlFor="image-input" className="upload-btn">
-            选择包装图片
-            <input
-              id="image-input"
-              type="file"
-              accept="image/*"
-              onChange={handleImageSelect}
-              style={{ display: 'none' }}
-            />
-          </label>
+  const handleSaveFeedback = async (auditId: string, input: AuditFeedbackInput) => {
+    const feedback = await saveServerAuditFeedback(auditId, input)
+    setImages(prev => prev.map(item => item.auditId === auditId ? { ...item, feedback } : item))
+    setHistoryDetail(prev => prev?.id === auditId ? { ...prev, feedback } : prev)
+  }
 
-          {imagePreview && (
-            <div className="preview-container">
-              <img src={imagePreview} alt="包装预览" className="preview-image" />
-              <button
-                className="audit-btn"
-                onClick={handleAudit}
-                disabled={isAuditing}
-              >
-                {isAuditing ? '审核中...' : '开始审核'}
-              </button>
-            </div>
-          )}
-        </div>
+  const exportQueueItem = (item: AuditFileItem) => {
+    if (!item.result || !item.auditTime) return
+    downloadAuditExport({ filename: item.file.name, auditTime: item.auditTime, aiResult: item.result, feedback: item.feedback ?? null })
+  }
 
-        {error && (
-          <div className="error-box">
-            <strong>错误：</strong>{error}
-          </div>
-        )}
+  const exportHistoryItem = (item: ServerHistoryItem) => {
+    downloadAuditExport({ filename: item.originalFilename, auditTime: item.createdAt, aiResult: parseAuditResult(item.result), feedback: item.feedback ?? null })
+  }
 
-        {auditResult && (
-          <div className="result-section">
-            <h2>审核结果</h2>
-
-            {auditResult.violations && auditResult.violations.length > 0 && (
-              <div className="violations-box">
-                <h3>❌ 必须修改的问题（{auditResult.violations.length}）</h3>
-                {auditResult.violations.map((v, i) => (
-                  <div key={i} className="violation-item">
-                    <div className="item-type">{v.type}</div>
-                    <div className="item-content">
-                      <p><strong>原文：</strong>{v.text}</p>
-                      <p><strong>问题：</strong>{v.issue}</p>
-                      <p className="suggestion"><strong>建议替换为：</strong>{v.suggestion}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {auditResult.suggestions && auditResult.suggestions.length > 0 && (
-              <div className="suggestions-box">
-                <h3>💡 优化建议（{auditResult.suggestions.length}）</h3>
-                {auditResult.suggestions.map((s, i) => (
-                  <div key={i} className="suggestion-item">
-                    <div className="item-type">{s.type}</div>
-                    <div className="item-content">
-                      <p><strong>原文：</strong>{s.text}</p>
-                      <p className="suggestion"><strong>建议：</strong>{s.suggestion}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {auditResult.correctedText && (
-              <div className="corrected-box">
-                <h3>✅ 修正后的完整文本</h3>
-                <pre className="corrected-text">{auditResult.correctedText}</pre>
-                <button
-                  className="copy-btn"
-                  onClick={() => {
-                    navigator.clipboard.writeText(auditResult.correctedText!)
-                    alert('已复制到剪贴板')
-                  }}
-                >
-                  复制文本
-                </button>
-              </div>
-            )}
-
-            {auditResult.rawResponse && (
-              <details className="raw-response">
-                <summary>查看原始返回</summary>
-                <pre>{auditResult.rawResponse}</pre>
-              </details>
-            )}
-
-            {!auditResult.violations?.length &&
-             !auditResult.suggestions?.length &&
-             !auditResult.rawResponse && (
-              <div className="no-issues">
-                ✅ 未发现明显问题，包装文字基本符合规范
-              </div>
-            )}
-          </div>
-        )}
-      </main>
-    </div>
-  )
+  return <AppShell activePage={activePage} onPageChange={setActivePage} serverMode={isServerAuditMode} onOpenSettings={() => setShowSettings(true)}>
+    {activePage === 'audit' && <AuditWorkbench images={images} selectedId={selectedImageId} isAuditing={isAuditing} onSelectFiles={files => void handleFiles(files)} onSelect={setSelectedImageId} onAudit={() => void handleAudit()} onClear={clearImages} onSaveFeedback={isServerAuditMode ? handleSaveFeedback : undefined} onExport={isServerAuditMode ? exportQueueItem : undefined} />}
+    {activePage === 'history' && isServerAuditMode && <HistoryPage items={history} detail={historyDetail} error={historyError} search={historySearch} status={historyStatus} onSearchChange={setHistorySearch} onStatusChange={setHistoryStatus} onRefresh={refreshHistory} onExport={exportHistory} onView={id => void fetchServerHistoryItem(id).then(setHistoryDetail).catch(error => setHistoryError(friendlyUiError(error, '历史记录加载失败')))} onCloseDetail={() => setHistoryDetail(null)} onSaveFeedback={handleSaveFeedback} onExportItem={exportHistoryItem} />}
+    {activePage === 'rules' && <RulesPage serverMode={isServerAuditMode} currentConfig={apiConfig} onSave={handleSaveConfig} />}
+    {showSettings && !isServerAuditMode && <Settings currentConfig={apiConfig} onSave={handleSaveConfig} onClose={() => setShowSettings(false)} />}
+  </AppShell>
 }
 
 export default App

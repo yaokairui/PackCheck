@@ -1,8 +1,10 @@
 node_modules
 dist
 dist-electron
+release
 .vite
 *.local
 .DS_Store
 .env
 .env.local
+.worktrees/
