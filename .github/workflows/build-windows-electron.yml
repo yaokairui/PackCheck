@@ -1,0 +1,46 @@
+name: Build Windows Electron
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      VITE_API_URL: ${{ vars.VITE_API_URL }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run renderer tests
+        run: npm test
+
+      - name: Run renderer type check
+        run: npm run type-check
+
+      - name: Build internal Windows installer
+        run: npm run build:electron:internal
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: PackCheck-Windows-${{ github.run_number }}
+          path: release/*.exe
+          if-no-files-found: error
+          retention-days: 14
