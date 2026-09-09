@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from 'fastify'
 
-import type { ServerAuditInput, ServerAuditResponse } from './auditService.ts'
+import type { AiConnectionTestResponse, ServerAuditInput, ServerAuditResponse } from './auditService.ts'
+import { AUDIT_FEEDBACK_ERROR_TYPES, type AuditFeedbackStore } from './auditFeedback.ts'
 import type { AuditHistoryListOptions, AuditHistoryStatusFilter, AuditHistoryStore } from './auditHistory.ts'
 import type { RuleInput, RulePatch, RuleStore } from './rules.ts'
 
@@ -11,6 +12,7 @@ const PACKAGED_ELECTRON_ORIGIN = 'null'
 
 export interface AuditService {
   audit(input: ServerAuditInput): Promise<ServerAuditResponse>
+  testConnection?: () => Promise<AiConnectionTestResponse>
 }
 
 export interface AppDependencies {
@@ -18,6 +20,7 @@ export interface AppDependencies {
   closeDatabase?: () => Promise<void>
   audit?: AuditService
   history?: AuditHistoryStore
+  feedback?: AuditFeedbackStore
   rules?: RuleStore
   corsOrigin?: string
 }
@@ -37,7 +40,7 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
 
     if (origin) {
       reply.header('Access-Control-Allow-Origin', origin)
-      reply.header('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS')
+      reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, OPTIONS')
       reply.header('Access-Control-Allow-Headers', 'Content-Type')
       reply.header('Vary', 'Origin')
     }
@@ -61,6 +64,12 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
     }
 
     return reply.code(503).send({ status: 'degraded', database: 'error' })
+  })
+
+  app.post('/api/ai/test', async (_request, reply) => {
+    if (!deps.audit?.testConnection) return reply.code(503).send({ success: false, error: 'request_error' })
+    const result = await deps.audit.testConnection()
+    return reply.code(result.success ? 200 : 502).send(result)
   })
 
   app.get('/api/rules', async (_request, reply) => {
@@ -191,7 +200,34 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
     if (!id || id.length > 100) return reply.code(400).send({ success: false, error: 'Invalid audit id' })
     const item = await deps.history.get(id)
     if (!item) return reply.code(404).send({ success: false, error: 'Audit history item not found' })
-    return reply.code(200).send({ success: true, data: item })
+    const feedback = deps.feedback ? await deps.feedback.get(id) : null
+    return reply.code(200).send({ success: true, data: { ...item, feedback } })
+  })
+
+  app.put('/api/audits/:id/feedback', async (request, reply) => {
+    if (!deps.feedback) return reply.code(503).send({ success: false, error: 'Audit feedback unavailable' })
+    const { id } = request.params as { id?: string }
+    if (!id || id.length > 100) return reply.code(400).send({ success: false, error: 'Invalid audit id' })
+    const body = request.body
+    if (!body || typeof body !== 'object') return reply.code(400).send({ success: false, error: 'Invalid feedback input' })
+    const input = body as Record<string, unknown>
+    if (typeof input.isCorrect !== 'boolean') return reply.code(400).send({ success: false, error: 'Feedback correctness is required' })
+    const errorType = input.errorType === null || input.errorType === undefined ? null : input.errorType
+    const validErrorType = typeof errorType === 'string' && AUDIT_FEEDBACK_ERROR_TYPES.includes(errorType as never)
+    if ((input.isCorrect && errorType !== null) || (!input.isCorrect && !validErrorType)) {
+      return reply.code(400).send({ success: false, error: 'Feedback error type is invalid' })
+    }
+    const comment = input.comment === undefined ? '' : input.comment
+    if (typeof comment !== 'string' || comment.length > 2000) {
+      return reply.code(400).send({ success: false, error: 'Feedback comment is invalid' })
+    }
+    const feedback = await deps.feedback.upsert(id, {
+      isCorrect: input.isCorrect,
+      errorType: errorType as typeof AUDIT_FEEDBACK_ERROR_TYPES[number] | null,
+      comment: comment.trim(),
+    })
+    if (!feedback) return reply.code(404).send({ success: false, error: 'Completed audit not found' })
+    return reply.code(200).send({ success: true, data: feedback })
   })
 
   if (deps.closeDatabase) {

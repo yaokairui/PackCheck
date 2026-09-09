@@ -2,25 +2,26 @@ import { useState, useEffect } from 'react'
 import Settings from './Settings'
 import './App.css'
 import { createLegacyAuditGateway } from './auditGateway'
-import { createServerAuditGateway, fetchServerHistory, fetchServerHistoryItem, type ServerHistoryItem } from './serverAuditGateway'
+import { createServerAuditGateway, fetchServerHistory, fetchServerHistoryItem, saveServerAuditFeedback, type ServerHistoryItem } from './serverAuditGateway'
 import { fileHasPdfHeader, shouldConvertToPng } from './pdfFileDetection'
 import { convertPdfFirstPageToPng } from './pdfToPng'
 import { parseAuditResult, type AuditResult } from './auditResult'
 import { DEFAULT_API_CONFIG, normalizeApiConfig, type APIConfig } from './apiConfig'
+import { AppShell, type AppPage } from './components/app-shell'
+import { AuditWorkbench, type AuditFileItem } from './components/audit/audit-workbench'
+import { HistoryPage } from './components/history/history-page'
+import { RulesPage } from './components/rules/rules-page'
+import { friendlyUiError } from './uiError'
+import { validateAiConfig } from './aiConfigValidation'
+import { downloadAuditExport, type AuditFeedbackInput } from './auditFeedback'
 
-interface ImageFile {
-  id: string
-  file: File
-  preview: string
-  status: 'pending' | 'auditing' | 'completed' | 'error'
-  result?: AuditResult
-  error?: string
-}
+interface ImageFile extends AuditFileItem { result?: AuditResult }
 
 const isServerAuditMode = import.meta.env.VITE_AUDIT_MODE === 'server'
 
 function App() {
   const [images, setImages] = useState<ImageFile[]>([])
+  const [activePage, setActivePage] = useState<AppPage>('audit')
   const [selectedImageId, setSelectedImageId] = useState<string | null>(null)
   const [isAuditing, setIsAuditing] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
@@ -57,9 +58,9 @@ function App() {
 
   useEffect(() => {
     if (!isServerAuditMode) return
-    fetchServerHistory('', 1, 20, { search: historySearch, status: historyStatus === 'all' ? undefined : historyStatus })
+    fetchServerHistory(undefined, 1, 20, { search: historySearch, status: historyStatus === 'all' ? undefined : historyStatus })
       .then(result => setHistory(result.items))
-      .catch(error => setHistoryError(error instanceof Error ? error.message : '历史记录加载失败'))
+      .catch(error => setHistoryError(friendlyUiError(error, '历史记录加载失败')))
   }, [historySearch, historyStatus])
 
   const handleSaveConfig = (config: APIConfig) => {
@@ -70,14 +71,13 @@ function App() {
     localStorage.setItem('apiConfig', JSON.stringify(normalizedConfig))
   }
 
-  const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files
-    if (!files || files.length === 0) return
+  const handleFiles = async (files: File[]) => {
+    if (files.length === 0) return
 
     const newImages: ImageFile[] = []
     const conversionErrors: string[] = []
 
-    for (const originalFile of Array.from(files)) {
+    for (const originalFile of files) {
       try {
         const hasPdfHeader = await fileHasPdfHeader(originalFile)
         const isAi = originalFile.name.toLowerCase().endsWith('.ai')
@@ -120,14 +120,26 @@ function App() {
       alert(conversionErrors.join('\n'))
     }
 
-    e.target.value = ''
   }
+
+  const refreshHistory = () => {
+    setHistoryError(null)
+    fetchServerHistory(undefined, 1, 20, { search: historySearch, status: historyStatus === 'all' ? undefined : historyStatus })
+      .then(result => setHistory(result.items))
+      .catch(error => setHistoryError(friendlyUiError(error, '历史记录加载失败')))
+  }
+
+  useEffect(() => {
+    document.getElementById('page-heading')?.focus()
+  }, [activePage])
 
   const handleAudit = async () => {
     if (images.length === 0) return
 
-    if (!isServerAuditMode && !apiConfig.apiKey) {
-      alert('未配置 API Key，请先点击右上角设置按钮')
+    const aiValidation = validateAiConfig(apiConfig)
+    if (!isServerAuditMode && !aiValidation.valid) {
+      alert(aiValidation.errors.apiKey || aiValidation.errors.baseUrl || aiValidation.errors.model || '请先检查 AI 配置')
+      setShowSettings(true)
       return
     }
 
@@ -164,7 +176,7 @@ function App() {
           const result = parseAuditResult(response.data)
           setImages(prev => prev.map(img =>
             img.id === image.id
-              ? { ...img, status: 'completed' as const, result }
+              ? { ...img, status: 'completed' as const, result, auditId: response.historyId, auditTime: new Date().toISOString(), feedback: null }
               : img
           ))
           if (isServerAuditMode) {
@@ -191,239 +203,29 @@ function App() {
     setIsAuditing(false)
   }
 
-  return (
-    <div className="app">
-      <header className="header">
-        <div className="header-content">
-          <div>
-            <h1>PackCheck - 包装合规审核</h1>
-            <p>大健康行业产品包装文字合规性检测</p>
-          </div>
-          <button
-            className="settings-icon-btn"
-            onClick={() => setShowSettings(true)}
-            title={isServerAuditMode ? '共享规则库' : 'API 设置'}
-          >
-            ⚙️
-          </button>
-        </div>
-      </header>
+  const clearImages = () => { images.forEach(image => URL.revokeObjectURL(image.preview)); setImages([]); setSelectedImageId(null) }
 
-      {showSettings && (
-        <Settings
-          currentConfig={apiConfig}
-          onSave={handleSaveConfig}
-          onClose={() => setShowSettings(false)}
-          serverMode={isServerAuditMode}
-        />
-      )}
+  const handleSaveFeedback = async (auditId: string, input: AuditFeedbackInput) => {
+    const feedback = await saveServerAuditFeedback(auditId, input)
+    setImages(prev => prev.map(item => item.auditId === auditId ? { ...item, feedback } : item))
+    setHistoryDetail(prev => prev?.id === auditId ? { ...prev, feedback } : prev)
+  }
 
-      <main className="main">
-        {isServerAuditMode && (
-          <section className="history-section">
-            <div className="result-header">
-              <h2>共享审核历史</h2>
-              <button
-                className="clear-btn"
-                onClick={() => fetchServerHistory().then(result => setHistory(result.items)).catch(error => setHistoryError(error instanceof Error ? error.message : '历史记录加载失败'))}
-              >刷新</button>
-              <button className="clear-btn" onClick={exportHistory} disabled={history.length === 0}>导出 CSV</button>
-            </div>
-            <div className="history-filters">
-              <input value={historySearch} onChange={e => setHistorySearch(e.target.value)} placeholder="按文件名搜索" />
-              <select value={historyStatus} onChange={e => setHistoryStatus(e.target.value as typeof historyStatus)}>
-                <option value="all">全部状态</option>
-                <option value="completed">已完成</option>
-                <option value="failed">失败</option>
-              </select>
-            </div>
-            {historyError && <div className="error-box">{historyError}</div>}
-            {history.length === 0 && !historyError && <p className="history-empty">暂无共享审核记录</p>}
-            {history.length > 0 && (
-              <div className="history-list">
-                {history.map(item => (
-                  <button
-                    key={item.id}
-                    className="history-item"
-                    onClick={() => fetchServerHistoryItem(item.id).then(setHistoryDetail).catch(error => setHistoryError(error instanceof Error ? error.message : '历史记录加载失败'))}
-                  >
-                    <span>{item.originalFilename}</span>
-                    <span>{item.status === 'completed' ? '✅ 已完成' : '❌ 失败'} · {new Date(item.createdAt).toLocaleString()}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            {historyDetail && (
-              <div className="history-detail">
-                <h3>历史结果：{historyDetail.originalFilename}</h3>
-                {historyDetail.errorMessage
-                  ? <div className="error-box">{historyDetail.errorMessage}</div>
-                  : <pre className="corrected-text">{JSON.stringify(historyDetail.result, null, 2)}</pre>}
-              </div>
-            )}
-          </section>
-        )}
+  const exportQueueItem = (item: AuditFileItem) => {
+    if (!item.result || !item.auditTime) return
+    downloadAuditExport({ filename: item.file.name, auditTime: item.auditTime, aiResult: item.result, feedback: item.feedback ?? null })
+  }
 
-        <div className="upload-section">
-          <label htmlFor="image-input" className="upload-btn">
-            选择包装图片（可多选）
-            <input
-              id="image-input"
-              type="file"
-              accept="image/*,.ai,.pdf,application/pdf"
-              multiple
-              onChange={handleImageSelect}
-              style={{ display: 'none' }}
-            />
-          </label>
+  const exportHistoryItem = (item: ServerHistoryItem) => {
+    downloadAuditExport({ filename: item.originalFilename, auditTime: item.createdAt, aiResult: parseAuditResult(item.result), feedback: item.feedback ?? null })
+  }
 
-          {images.length > 0 && (
-            <div className="batch-actions">
-              <div className="image-count">
-                已选择 {images.length} 张图片
-                <span className="status-summary">
-                  （待审核: {images.filter(img => img.status === 'pending').length}
-                  、已完成: {images.filter(img => img.status === 'completed').length}
-                  、失败: {images.filter(img => img.status === 'error').length}）
-                </span>
-              </div>
-              <div className="batch-btn-group">
-                <button
-                  className="audit-btn"
-                  onClick={handleAudit}
-                  disabled={isAuditing || images.filter(img => img.status === 'pending' || img.status === 'error').length === 0}
-                >
-                  {isAuditing ? '审核中...' : '开始批量审核'}
-                </button>
-                <button
-                  className="clear-btn"
-                  onClick={() => {
-                    images.forEach(img => URL.revokeObjectURL(img.preview))
-                    setImages([])
-                    setSelectedImageId(null)
-                  }}
-                  disabled={isAuditing}
-                >
-                  清空列表
-                </button>
-              </div>
-            </div>
-          )}
-
-          {images.length > 0 && (
-            <div className="image-grid">
-              {images.map(image => (
-                <div
-                  key={image.id}
-                  className={`image-card ${selectedImageId === image.id ? 'selected' : ''} status-${image.status}`}
-                  onClick={() => setSelectedImageId(image.id)}
-                >
-                  <img src={image.preview} alt="包装图片" />
-                  <div className="image-status">
-                    {image.status === 'pending' && '⏳ 待审核'}
-                    {image.status === 'auditing' && '🔄 审核中'}
-                    {image.status === 'completed' && '✅ 已完成'}
-                    {image.status === 'error' && '❌ 失败'}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {selectedImageId && (() => {
-          const selectedImage = images.find(img => img.id === selectedImageId)
-          if (!selectedImage) return null
-
-          return (
-            <div className="result-section">
-              <div className="result-header">
-                <h2>审核结果</h2>
-                <p className="filename">{selectedImage.file.name}</p>
-              </div>
-
-              <div className="preview-container">
-                <img src={selectedImage.preview} alt="包装预览" className="preview-image" />
-              </div>
-
-              {selectedImage.status === 'error' && (
-                <div className="error-box">
-                  <strong>错误：</strong>{selectedImage.error}
-                </div>
-              )}
-
-              {selectedImage.result && (
-                <>
-                  {selectedImage.result.violations && selectedImage.result.violations.length > 0 && (
-                    <div className="violations-box">
-                      <h3>❌ 必须修改的问题（{selectedImage.result.violations.length}）</h3>
-                      {selectedImage.result.violations.map((v, i) => (
-                        <div key={i} className="violation-item">
-                          <div className="item-type">{v.type}</div>
-                          <div className="item-content">
-                            <p><strong>原文：</strong>{v.text}</p>
-                            <p><strong>问题：</strong>{v.issue}</p>
-                            <p className="suggestion"><strong>建议替换为：</strong>{v.suggestion}</p>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {selectedImage.result.suggestions && selectedImage.result.suggestions.length > 0 && (
-                    <div className="suggestions-box">
-                      <h3>💡 优化建议（{selectedImage.result.suggestions.length}）</h3>
-                      {selectedImage.result.suggestions.map((s, i) => (
-                        <div key={i} className="suggestion-item">
-                          <div className="item-type">{s.type}</div>
-                          <div className="item-content">
-                            <p><strong>原文：</strong>{s.text}</p>
-                            <p className="suggestion"><strong>建议：</strong>{s.suggestion}</p>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {selectedImage.result.correctedText && (
-                    <div className="corrected-box">
-                      <h3>✅ 修正后的完整文本</h3>
-                      <pre className="corrected-text">{selectedImage.result.correctedText}</pre>
-                      <button
-                        className="copy-btn"
-                        onClick={() => {
-                          navigator.clipboard.writeText(selectedImage.result!.correctedText!)
-                          alert('已复制到剪贴板')
-                        }}
-                      >
-                        复制文本
-                      </button>
-                    </div>
-                  )}
-
-                  {selectedImage.result.fallbackText && (
-                    <div className="readable-response" role="status">
-                      <h3>📋 审核说明</h3>
-                      <p>{selectedImage.result.fallbackText}</p>
-                    </div>
-                  )}
-
-                  {!selectedImage.result.violations?.length &&
-                   !selectedImage.result.suggestions?.length &&
-                   !selectedImage.result.correctedText &&
-                   !selectedImage.result.fallbackText && (
-                    <div className="no-issues">
-                      ✅ 未发现明显问题，包装文字基本符合规范
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          )
-        })()}
-      </main>
-    </div>
-  )
+  return <AppShell activePage={activePage} onPageChange={setActivePage} serverMode={isServerAuditMode} onOpenSettings={() => setShowSettings(true)}>
+    {activePage === 'audit' && <AuditWorkbench images={images} selectedId={selectedImageId} isAuditing={isAuditing} onSelectFiles={files => void handleFiles(files)} onSelect={setSelectedImageId} onAudit={() => void handleAudit()} onClear={clearImages} onSaveFeedback={isServerAuditMode ? handleSaveFeedback : undefined} onExport={isServerAuditMode ? exportQueueItem : undefined} />}
+    {activePage === 'history' && isServerAuditMode && <HistoryPage items={history} detail={historyDetail} error={historyError} search={historySearch} status={historyStatus} onSearchChange={setHistorySearch} onStatusChange={setHistoryStatus} onRefresh={refreshHistory} onExport={exportHistory} onView={id => void fetchServerHistoryItem(id).then(setHistoryDetail).catch(error => setHistoryError(friendlyUiError(error, '历史记录加载失败')))} onCloseDetail={() => setHistoryDetail(null)} onSaveFeedback={handleSaveFeedback} onExportItem={exportHistoryItem} />}
+    {activePage === 'rules' && <RulesPage serverMode={isServerAuditMode} currentConfig={apiConfig} onSave={handleSaveConfig} />}
+    {showSettings && !isServerAuditMode && <Settings currentConfig={apiConfig} onSave={handleSaveConfig} onClose={() => setShowSettings(false)} />}
+  </AppShell>
 }
 
 export default App

@@ -1,5 +1,6 @@
 import type { AuditGateway, AuditResponse } from './auditContract.ts'
 import type { AuditRule, RuleSeverity } from './auditRules.ts'
+import type { AuditFeedback, AuditFeedbackInput } from './auditFeedback.ts'
 
 type ViteEnvironment = { VITE_API_URL?: string }
 
@@ -13,6 +14,7 @@ export interface ServerHistoryItem {
   result: unknown
   errorMessage?: string
   createdAt: string
+  feedback?: AuditFeedback | null
 }
 
 export interface ServerHistoryList {
@@ -185,6 +187,23 @@ export async function fetchServerHistoryItem(
   const payload = await response.json() as { success?: boolean; data?: ServerHistoryItem; error?: string }
   if (!response.ok || !payload.success || !payload.data) {
     throw new Error(payload.error || `历史记录加载失败 (${response.status})`)
+  }
+  return payload.data
+}
+
+export async function saveServerAuditFeedback(
+  id: string,
+  input: AuditFeedbackInput,
+  baseUrl = configuredApiUrl(),
+): Promise<AuditFeedback> {
+  const response = await fetch(`${historyApiUrl(baseUrl, id)}/feedback`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  const payload = await response.json() as { success?: boolean; data?: AuditFeedback; error?: string }
+  if (!response.ok || !payload.success || !payload.data) {
+    throw new Error(payload.error || `审核反馈保存失败 (${response.status})`)
   }
   return payload.data
 }

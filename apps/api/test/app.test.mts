@@ -52,6 +52,31 @@ test('reports a degraded database when the health check fails', async () => {
   }
 })
 
+test('exposes a lightweight AI connection test without running an audit', async () => {
+  let audits = 0
+  let connectionTests = 0
+  const app = await createApp({
+    checkDatabase: async () => true,
+    audit: {
+      audit: async () => { audits += 1; return successfulAudit },
+      testConnection: async () => {
+        connectionTests += 1
+        return { success: true, data: { apiKeyValid: true, providerReachable: true } }
+      },
+    },
+  })
+
+  try {
+    const response = await app.inject({ method: 'POST', url: '/api/ai/test' })
+    strictEqual(response.statusCode, 200)
+    deepStrictEqual(response.json(), { success: true, data: { apiKeyValid: true, providerReachable: true } })
+    strictEqual(connectionTests, 1)
+    strictEqual(audits, 0)
+  } finally {
+    await app.close()
+  }
+})
+
 test('accepts an audit request and returns the parsed provider result', async () => {
   const received: unknown[] = []
   const app = await createApp({
@@ -116,7 +141,85 @@ test('persists successful audits and serves shared history routes', async () => 
     deepStrictEqual(listResponse.json().data.items, [item])
     const detailResponse = await app.inject({ method: 'GET', url: `/api/audits/${item.id}` })
     strictEqual(detailResponse.statusCode, 200)
-    deepStrictEqual(detailResponse.json().data, item)
+    deepStrictEqual(detailResponse.json().data, { ...item, feedback: null })
+  } finally {
+    await app.close()
+  }
+})
+
+test('saves audit feedback and includes it in the existing audit detail response', async () => {
+  const item = {
+    id: 'item-1', batchId: 'batch-1', originalFilename: 'box.png', mediaType: 'image/png',
+    fileSize: 5, status: 'completed' as const, result: successfulAudit.data,
+    createdAt: '2026-09-08T00:00:00.000Z',
+  }
+  let saved: unknown
+  const feedback = {
+    id: 'feedback-1', auditId: item.id, isCorrect: false as const,
+    errorType: 'missed_detection' as const, comment: '漏掉医疗宣称',
+    createdAt: '2026-09-09T00:00:00.000Z', updatedAt: '2026-09-09T00:00:00.000Z',
+  }
+  const app = await createApp({
+    checkDatabase: async () => true,
+    history: {
+      record: async () => ({ id: item.id, batchId: item.batchId }),
+      list: async options => ({ items: [item], total: 1, ...options }),
+      get: async id => id === item.id ? item : null,
+    },
+    feedback: {
+      get: async id => id === item.id ? feedback : null,
+      upsert: async (id, input) => { saved = { id, input }; return id === item.id ? feedback : null },
+    },
+  })
+
+  try {
+    const saveResponse = await app.inject({
+      method: 'PUT', url: `/api/audits/${item.id}/feedback`,
+      payload: { isCorrect: false, errorType: 'missed_detection', comment: '漏掉医疗宣称' },
+    })
+    strictEqual(saveResponse.statusCode, 200)
+    deepStrictEqual(saved, {
+      id: item.id,
+      input: { isCorrect: false, errorType: 'missed_detection', comment: '漏掉医疗宣称' },
+    })
+
+    const detailResponse = await app.inject({ method: 'GET', url: `/api/audits/${item.id}` })
+    deepStrictEqual(detailResponse.json().data, { ...item, feedback })
+  } finally {
+    await app.close()
+  }
+})
+
+test('validates feedback consistency and returns 404 for an unknown audit', async () => {
+  let calls = 0
+  const app = await createApp({
+    checkDatabase: async () => true,
+    feedback: {
+      get: async () => null,
+      upsert: async () => { calls += 1; return null },
+    },
+  })
+
+  try {
+    const invalidPayloads = [
+      { isCorrect: 'yes' },
+      { isCorrect: true, errorType: 'missed_detection' },
+      { isCorrect: false, errorType: null },
+      { isCorrect: false, errorType: 'unknown' },
+      { isCorrect: true, comment: 'x'.repeat(2001) },
+    ]
+    for (const payload of invalidPayloads) {
+      const response = await app.inject({ method: 'PUT', url: '/api/audits/item-1/feedback', payload })
+      strictEqual(response.statusCode, 400)
+    }
+    strictEqual(calls, 0)
+
+    const missing = await app.inject({
+      method: 'PUT', url: '/api/audits/missing/feedback',
+      payload: { isCorrect: true, errorType: null, comment: '' },
+    })
+    strictEqual(missing.statusCode, 404)
+    strictEqual(calls, 1)
   } finally {
     await app.close()
   }
@@ -216,7 +319,7 @@ test('allows the configured development origin to preflight the audit route', as
 
     strictEqual(response.statusCode, 204)
     strictEqual(response.headers['access-control-allow-origin'], 'http://localhost:5173')
-    strictEqual(response.headers['access-control-allow-methods'], 'GET, POST, PATCH, OPTIONS')
+    strictEqual(response.headers['access-control-allow-methods'], 'GET, POST, PUT, PATCH, OPTIONS')
     strictEqual(response.headers['access-control-allow-headers'], 'Content-Type')
   } finally {
     await app.close()

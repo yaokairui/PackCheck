@@ -49,10 +49,29 @@ describe('parseAuditResult', () => {
     strictEqual(second.fallbackText, '建议补充适用人群说明。')
   })
 
-  it('replaces malformed JSON-looking content with a friendly message', () => {
-    const result = parseAuditResult('{"violations": [{"type": "禁用词"}]')
+  it('preserves malformed JSON-looking content for a readable fallback', () => {
+    const raw = '{"violations": [{"type": "禁用词"}]'
+    const result = parseAuditResult(raw)
 
-    strictEqual(result.fallbackText, '审核结果暂时无法整理，请重新审核。')
+    strictEqual(result.fallbackText, raw)
+  })
+
+  it('preserves malformed JSON-looking raw responses instead of discarding them', () => {
+    const raw = '{"violations": [{"type": "必须修改"}]'
+    const result = parseAuditResult({
+      violations: [],
+      suggestions: [],
+      rawResponse: raw,
+    })
+
+    strictEqual(result.fallbackText, raw)
+  })
+
+  it('preserves a Markdown-formatted non-JSON response', () => {
+    const markdown = '## 审核结论\n\n- 建议补充适用人群说明。'
+    const result = parseAuditResult(markdown)
+
+    strictEqual(result.fallbackText, markdown)
   })
 
   it('safely replaces invalid fields with empty sections', () => {

@@ -2,6 +2,7 @@ import { buildAuditRequest } from './auditRequest.ts'
 import type { APIConfig } from './apiConfig.ts'
 import { buildAuditPrompt } from './auditRules.ts'
 import type { AuditResponse } from './auditContract.ts'
+import { providerErrorFromStatus } from './aiConnection.ts'
 
 export type { APIConfig } from './apiConfig.ts'
 export type { AuditResponse } from './auditContract.ts'
@@ -12,6 +13,7 @@ interface ElectronAPI {
     apiConfig: Pick<APIConfig, 'baseUrl' | 'apiKey' | 'model'> & { prompt: string },
     mimeType?: string,
   ) => Promise<AuditResponse>
+  testAiConnection?: (config: Pick<APIConfig, 'baseUrl' | 'apiKey' | 'model'>) => Promise<import('./aiConnection.ts').AiConnectionResult>
 }
 
 declare global {
@@ -53,16 +55,25 @@ export async function auditImage(
       },
       body: JSON.stringify(request.body),
     })
-    if (!response.ok) return { success: false, error: `API 调用失败 (${response.status}): ${await response.text()}` }
-    const result = await response.json()
+    if (response.status === 400) {
+      const body = await response.text()
+      if (/does not support image|image.+not supported|vision.+not supported/i.test(body)) {
+        return { success: false, error: 'vision_model_required' }
+      }
+      return { success: false, error: 'request_error' }
+    }
+    if (!response.ok) return { success: false, error: providerErrorFromStatus(response.status) }
+    let result: { choices?: Array<{ message?: { content?: unknown } }> }
+    try { result = await response.json() } catch { return { success: false, error: 'parse_error' } }
     const content = result.choices?.[0]?.message?.content
-    if (!content) return { success: false, error: 'API 返回内容为空' }
+    if (!content) return { success: false, error: 'empty_response' }
+    if (typeof content !== 'string') return { success: true, data: content }
     try {
       return { success: true, data: JSON.parse(content) }
     } catch {
       return { success: true, data: { violations: [], suggestions: [], rawResponse: content } }
     }
   } catch (error) {
-    return { success: false, error: error instanceof Error ? error.message : '网络请求失败' }
+    return { success: false, error: error instanceof DOMException && error.name === 'AbortError' ? 'timeout_error' : 'request_error' }
   }
 }

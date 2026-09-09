@@ -6,6 +6,7 @@ import {
   createServerAuditGateway,
   createServerRule,
   fetchServerHistory,
+  saveServerAuditFeedback,
   fetchServerRules,
   rulesApiUrl,
   SharedRuleApiError,
@@ -55,6 +56,44 @@ test('preserves a server fallback result for the application parser', async () =
 
     strictEqual(response.success, true)
     strictEqual((response.data as { fallbackText?: string }).fallbackText, '建议补充适用人群说明。')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('preserves the server audit history id for post-audit feedback', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    success: true, historyId: 'audit-1', data: { violations: [], suggestions: [] },
+  }), { status: 200 })
+
+  try {
+    const response = await createServerAuditGateway('https://packcheck.example').audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' })
+    strictEqual(response.historyId, 'audit-1')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('saves feedback through the existing audit resource', async () => {
+  const originalFetch = globalThis.fetch
+  let requestUrl = ''
+  let requestInit: RequestInit | undefined
+  globalThis.fetch = async (input, init) => {
+    requestUrl = String(input)
+    requestInit = init
+    return new Response(JSON.stringify({
+      success: true,
+      data: { id: 'feedback-1', auditId: 'audit-1', isCorrect: true, errorType: null, comment: '', createdAt: 'x', updatedAt: 'x' },
+    }), { status: 200 })
+  }
+
+  try {
+    const feedback = await saveServerAuditFeedback('audit-1', { isCorrect: true, errorType: null, comment: '' }, 'https://packcheck.example')
+    strictEqual(requestUrl, 'https://packcheck.example/api/audits/audit-1/feedback')
+    strictEqual(requestInit?.method, 'PUT')
+    deepStrictEqual(JSON.parse(String(requestInit?.body)), { isCorrect: true, errorType: null, comment: '' })
+    strictEqual(feedback.isCorrect, true)
   } finally {
     globalThis.fetch = originalFetch
   }

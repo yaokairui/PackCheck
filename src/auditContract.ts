@@ -8,6 +8,7 @@ export interface AuditResponse {
   success: boolean
   data?: unknown
   error?: string
+  historyId?: string
 }
 
 export interface AuditGateway {

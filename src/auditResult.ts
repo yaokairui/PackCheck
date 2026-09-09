@@ -75,11 +75,10 @@ export function parseAuditResult(input: unknown): AuditResult {
     const parsed = parseJson(value)
     if (parsed === undefined) {
       const text = value.trim()
-      const looksLikeJson = text.startsWith('{') || text.startsWith('[') || text.startsWith('```')
       return {
         violations: [],
         suggestions: [],
-        fallbackText: looksLikeJson ? '审核结果暂时无法整理，请重新审核。' : text,
+        fallbackText: text || '审核结果为空，请重新审核。',
       }
     }
     value = parsed
@@ -93,6 +92,7 @@ export function parseAuditResult(input: unknown): AuditResult {
   if (typeof data.rawResponse === 'string') {
     const parsedRawResponse = parseJson(data.rawResponse)
     if (parsedRawResponse !== undefined) return parseAuditResult(parsedRawResponse)
+    return parseAuditResult(data.rawResponse)
   }
 
   const violations = Array.isArray(data.violations)

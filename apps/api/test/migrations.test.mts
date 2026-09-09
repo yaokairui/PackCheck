@@ -37,6 +37,16 @@ test('stores audit result and rule snapshot as JSONB', async () => {
   match(auditItems, /rule_snapshot\s+JSONB/i)
 })
 
+test('stores one constrained feedback record per audit item', async () => {
+  const sql = await readFile(new URL('../migrations/004_audit_feedback.sql', import.meta.url), 'utf8')
+
+  match(sql, /CREATE TABLE IF NOT EXISTS audit_feedback/i)
+  match(sql, /audit_id UUID NOT NULL UNIQUE/i)
+  match(sql, /REFERENCES audit_items \(id\) ON DELETE CASCADE/i)
+  match(sql, /error_type IN \('missed_detection', 'false_positive', 'suggestion_quality', 'other'\)/i)
+  match(sql, /is_correct AND error_type IS NULL/i)
+})
+
 test('uses the design status vocabulary for audit batches and items', async () => {
   const sql = await readFile(migrationPath, 'utf8')
   const expectedStatusCheck = /status\s+TEXT\s+NOT NULL\s+DEFAULT\s+'pending'\s+CHECK\s*\(status\s+IN\s*\('pending',\s*'processing',\s*'completed',\s*'failed'\)\)/i
@@ -81,7 +91,7 @@ test('records each successful migration in a transaction', async () => {
   strictEqual(calls[0], 'BEGIN')
   match(calls[1], /CREATE TABLE IF NOT EXISTS schema_migrations/i)
   strictEqual(calls.at(-1), 'RELEASE')
-  strictEqual(calls.filter((call) => call.startsWith('INSERT INTO schema_migrations')).length, 3)
+  strictEqual(calls.filter((call) => call.startsWith('INSERT INTO schema_migrations')).length, 4)
 })
 
 test('rolls back and records no migration when SQL fails', async () => {

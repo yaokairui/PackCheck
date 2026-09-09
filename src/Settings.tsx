@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Eye, EyeOff } from 'lucide-react'
 import './Settings.css'
 import { DEFAULT_API_CONFIG, type APIConfig } from './apiConfig'
 import RuleEditor from './RuleEditor'
@@ -10,15 +11,20 @@ import {
   updateServerRule,
   type ServerRule,
 } from './serverAuditGateway'
+import { friendlyUiError } from './uiError'
+import { validateAiConfig } from './aiConfigValidation'
+import { testConfiguredAiConnection, type AiConnectionError } from './aiConnection'
 
 interface SettingsProps {
   onClose: () => void
   onSave: (config: APIConfig) => void
   currentConfig: APIConfig
   serverMode?: boolean
+  embedded?: boolean
+  rulesOnly?: boolean
 }
 
-function Settings({ onClose, onSave, currentConfig, serverMode = false }: SettingsProps) {
+function Settings({ onClose, onSave, currentConfig, serverMode = false, embedded = false, rulesOnly = false }: SettingsProps) {
   const [config, setConfig] = useState<APIConfig>(currentConfig)
   const [serverRules, setServerRules] = useState<ServerRule[]>([])
   const [serverRulesLoading, setServerRulesLoading] = useState(serverMode)
@@ -28,6 +34,10 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
     kind: 'success' | 'error'
     message: string
   } | null>(null)
+  const [showApiKey, setShowApiKey] = useState(false)
+  const [apiKeyError, setApiKeyError] = useState<string | null>(null)
+  const [connectionTesting, setConnectionTesting] = useState(false)
+  const [connectionStatus, setConnectionStatus] = useState<{ kind: 'success' | 'error'; message: string } | null>(null)
 
   useEffect(() => {
     if (!serverMode) return
@@ -44,7 +54,7 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
         if (!active) return
         setTransferStatus({
           kind: 'error',
-          message: error instanceof Error ? error.message : '共享规则加载失败',
+          message: friendlyUiError(error, '共享规则加载失败'),
         })
       })
       .finally(() => {
@@ -112,7 +122,7 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
         } else {
           setTransferStatus({
             kind: 'error',
-            message: error instanceof Error ? error.message : '共享规则保存失败',
+            message: friendlyUiError(error, '共享规则保存失败'),
           })
         }
       } finally {
@@ -121,8 +131,41 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
       return
     }
 
-    onSave(config)
+    const validation = validateAiConfig(config)
+    if (!validation.valid) {
+      setApiKeyError(validation.errors.apiKey ?? null)
+      setConnectionStatus({ kind: 'error', message: validation.errors.apiKey || validation.errors.baseUrl || validation.errors.model || '请检查 AI 配置。' })
+      return
+    }
+    onSave({ ...config, ...validation.value })
     onClose()
+  }
+
+  const handleTestConnection = async () => {
+    const validation = validateAiConfig(config)
+    setApiKeyError(validation.errors.apiKey ?? null)
+    if (!validation.valid) {
+      setConnectionStatus({ kind: 'error', message: validation.errors.apiKey || validation.errors.baseUrl || validation.errors.model || '请检查 AI 配置。' })
+      return
+    }
+    setConnectionTesting(true)
+    setConnectionStatus(null)
+    const result = await testConfiguredAiConnection(validation.value)
+    setConnectionTesting(false)
+    if (result.success) {
+      setConfig(current => ({ ...current, ...validation.value }))
+      setConnectionStatus({ kind: 'success', message: '连接成功，API Key 有效且 AI 服务可访问。' })
+      return
+    }
+    const messages: Record<AiConnectionError, string> = {
+      authentication_error: 'API Key 未通过认证，请检查后重试。',
+      quota_error: 'API Key 有效，但账号额度或计费状态不可用。',
+      timeout_error: 'AI 服务响应超时，请稍后重试。',
+      empty_response: 'AI 服务已连接，但未返回有效内容。',
+      parse_error: 'AI 服务返回了无法识别的内容。',
+      request_error: '无法连接 AI 服务，请检查 Base URL 和网络。',
+    }
+    setConnectionStatus({ kind: 'error', message: messages[result.error] })
   }
 
   const handleReset = () => {
@@ -166,17 +209,18 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
     !rule.builtin && (!rule.name.trim() || !rule.instruction.trim())
   ))
   const hasAuditInstructions = config.rules.some(rule => rule.enabled) || Boolean(config.customInstructions.trim())
+  const aiConfigValid = validateAiConfig(config).valid
 
   return (
-    <div className="settings-overlay" onClick={onClose}>
-      <div className="settings-panel" onClick={e => e.stopPropagation()}>
-        <div className="settings-header">
+    <div className={embedded ? 'settings-embedded' : 'settings-overlay'} onClick={embedded ? undefined : onClose}>
+      <div className={embedded ? 'settings-panel embedded' : 'settings-panel'} onClick={e => e.stopPropagation()}>
+        {!embedded && <div className="settings-header">
           <h2>{serverMode ? '共享规则库' : 'API 设置'}</h2>
           <button className="close-btn" onClick={onClose}>×</button>
-        </div>
+        </div>}
 
         <div className="settings-body">
-          {!serverMode && <div className="form-group">
+          {!serverMode && !rulesOnly && <div className="form-group">
             <label htmlFor="baseUrl">
               API Base URL
               <span className="label-tip">（OpenAI 兼容格式）</span>
@@ -193,23 +237,38 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
             </small>
           </div>}
 
-          {!serverMode && <div className="form-group">
+          {!serverMode && !rulesOnly && <div className="form-group">
             <label htmlFor="apiKey">
               API Key
               <span className="label-required">*</span>
             </label>
-            <input
-              id="apiKey"
-              type="password"
-              value={config.apiKey}
-              onChange={e => setConfig({ ...config, apiKey: e.target.value })}
-              placeholder="sk-..."
-            />
+            <div className="api-key-field">
+              <input
+                id="apiKey"
+                type={showApiKey ? 'text' : 'password'}
+                value={config.apiKey}
+                onChange={e => { setConfig({ ...config, apiKey: e.target.value }); setApiKeyError(null); setConnectionStatus(null) }}
+                onBlur={() => setApiKeyError(validateAiConfig(config).errors.apiKey ?? null)}
+                placeholder="sk-..."
+                aria-invalid={Boolean(apiKeyError)}
+                aria-describedby={apiKeyError ? 'apiKey-error' : undefined}
+              />
+              <button type="button" className="api-key-toggle" onClick={() => setShowApiKey(value => !value)} aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}>
+                {showApiKey ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+            {apiKeyError && <small id="apiKey-error" className="field-error">{apiKeyError}</small>}
             <small className="help-text">
               <a href="https://platform.deepseek.com/" target="_blank" rel="noopener noreferrer">
                 获取 DeepSeek API Key
               </a>
             </small>
+            <div className="connection-test-row">
+              <button type="button" className="btn-secondary" disabled={connectionTesting} onClick={() => { void handleTestConnection() }}>
+                {connectionTesting ? '测试中...' : '测试连接'}
+              </button>
+              {connectionStatus && <span className={`connection-status ${connectionStatus.kind}`} role="status">{connectionStatus.message}</span>}
+            </div>
           </div>}
 
           {serverMode && (
@@ -232,7 +291,7 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
             </div>
           )}
 
-          {!serverMode && <div className="form-group custom-instructions">
+          {!serverMode && !rulesOnly && <div className="form-group custom-instructions">
             <label htmlFor="customInstructions">自定义补充要求</label>
             <textarea
               id="customInstructions"
@@ -246,7 +305,7 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
             </small>
           </div>}
 
-          {!serverMode && <div className="form-group">
+          {!serverMode && !rulesOnly && <div className="form-group">
             <label htmlFor="model">
               模型名称
               <span className="label-tip">（支持视觉能力）</span>
@@ -263,8 +322,8 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
             </small>
           </div>}
 
-          {!serverMode && <div className="settings-tips">
-            <h4>💡 配置说明</h4>
+          {!serverMode && !rulesOnly && <div className="settings-tips">
+            <h4>配置说明</h4>
             <ul>
               <li><strong>DeepSeek（推荐）：</strong>成本低（¥0.01/次）、国内访问快</li>
               <li><strong>OpenAI：</strong>需修改 Base URL 为 <code>https://api.openai.com/v1</code></li>
@@ -274,19 +333,19 @@ function Settings({ onClose, onSave, currentConfig, serverMode = false }: Settin
         </div>
 
         <div className="settings-footer">
-          {!serverMode && <button className="btn-secondary" onClick={handleReset}>
+          {!serverMode && !rulesOnly && <button className="btn-secondary" onClick={handleReset}>
             重置为默认
           </button>}
           <div className="footer-actions">
-            <button className="btn-cancel" onClick={onClose}>
+            {!embedded && <button className="btn-cancel" onClick={onClose}>
               取消
-            </button>
+            </button>}
             <button
               className="btn-primary"
               onClick={() => { void handleSave() }}
-              disabled={serverRulesLoading || serverRulesSaving || (serverMode && !serverRulesLoaded) || (!serverMode && (!config.apiKey.trim() || !hasAuditInstructions)) || hasIncompleteCustomRule}
+              disabled={serverRulesLoading || serverRulesSaving || (serverMode && !serverRulesLoaded) || (!serverMode && (!aiConfigValid || !hasAuditInstructions)) || hasIncompleteCustomRule}
             >
-              {serverRulesSaving ? '保存中...' : serverMode ? '保存共享规则' : '保存配置'}
+              {serverRulesSaving ? '保存中...' : serverMode ? '保存共享规则' : rulesOnly ? '保存审核规则' : '保存配置'}
             </button>
           </div>
         </div>
