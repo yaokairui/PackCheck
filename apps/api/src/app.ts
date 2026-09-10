@@ -5,10 +5,27 @@ import { AUDIT_FEEDBACK_ERROR_TYPES, type AuditFeedbackStore } from './auditFeed
 import type { AuditHistoryListOptions, AuditHistoryStatusFilter, AuditHistoryStore } from './auditHistory.ts'
 import type { RuleInput, RulePatch, RuleStore } from './rules.ts'
 
-const MAX_IMAGE_BASE64_LENGTH = 10 * 1024 * 1024
-const MAX_BODY_LENGTH = 12 * 1024 * 1024
+export const MAX_AUDIT_IMAGE_BYTES = 30 * 1024 * 1024
+export const MAX_IMAGE_BASE64_LENGTH = Math.ceil(MAX_AUDIT_IMAGE_BYTES / 3) * 4
+export const MAX_BODY_LENGTH = 48 * 1024 * 1024
 const DEFAULT_CORS_ORIGIN = 'http://localhost:5173'
 const PACKAGED_ELECTRON_ORIGIN = 'null'
+
+function detectedImageMimeType(imageBase64: string): string | undefined {
+  const header = Buffer.from(imageBase64.slice(0, 24), 'base64')
+  if (header.length >= 8 &&
+    header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47 &&
+    header[4] === 0x0d && header[5] === 0x0a && header[6] === 0x1a && header[7] === 0x0a) return 'image/png'
+  if (header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) return 'image/jpeg'
+  if (header.length >= 6 &&
+    header[0] === 0x47 && header[1] === 0x49 && header[2] === 0x46 &&
+    ((header[3] === 0x38 && header[4] === 0x37 && header[5] === 0x61) ||
+      (header[3] === 0x38 && header[4] === 0x39 && header[5] === 0x61))) return 'image/gif'
+  if (header.length >= 12 &&
+    header[0] === 0x52 && header[1] === 0x49 && header[2] === 0x46 && header[3] === 0x46 &&
+    header[8] === 0x57 && header[9] === 0x45 && header[10] === 0x42 && header[11] === 0x50) return 'image/webp'
+  return undefined
+}
 
 export interface AuditService {
   audit(input: ServerAuditInput): Promise<ServerAuditResponse>
@@ -140,13 +157,17 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
     if (!validBase64 || !validMimeType) {
       return reply.code(400).send({ success: false, error: 'Invalid audit input' })
     }
+    const detectedMimeType = detectedImageMimeType(imageBase64)
+    if (!detectedMimeType) {
+      return reply.code(400).send({ success: false, error: 'Invalid audit input' })
+    }
 
     const originalFilename = typeof input.originalFilename === 'string' && input.originalFilename.trim()
       ? input.originalFilename.trim().slice(0, 255)
       : '未命名文件'
     const auditInput: ServerAuditInput = {
       imageBase64,
-      mimeType,
+      mimeType: detectedMimeType,
       ...(typeof input.originalFilename === 'string' && input.originalFilename.trim() ? { originalFilename } : {}),
     }
     const result = deps.audit
@@ -157,7 +178,7 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
       try {
         const history = await deps.history.record({
           originalFilename,
-          mediaType: mimeType,
+          mediaType: detectedMimeType,
           fileSize: Math.floor((imageBase64.length * 3) / 4) - (imageBase64.endsWith('==') ? 2 : imageBase64.endsWith('=') ? 1 : 0),
           response: result,
         })

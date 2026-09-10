@@ -1,7 +1,7 @@
 import { deepStrictEqual, strictEqual } from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createApp } from '../src/app.ts'
+import { createApp, MAX_AUDIT_IMAGE_BYTES, MAX_IMAGE_BASE64_LENGTH } from '../src/app.ts'
 
 const successfulAudit = {
   success: true,
@@ -93,12 +93,12 @@ test('accepts an audit request and returns the parsed provider result', async ()
     const response = await app.inject({
       method: 'POST',
       url: '/api/audits',
-      payload: { imageBase64: 'aGVsbG8=', mimeType: 'image/png' },
+      payload: { imageBase64: 'iVBORw0KGgo=', mimeType: 'image/png' },
     })
 
     strictEqual(response.statusCode, 200)
     deepStrictEqual(response.json(), successfulAudit)
-    deepStrictEqual(received, [{ imageBase64: 'aGVsbG8=', mimeType: 'image/png' }])
+    deepStrictEqual(received, [{ imageBase64: 'iVBORw0KGgo=', mimeType: 'image/png' }])
   } finally {
     await app.close()
   }
@@ -130,7 +130,7 @@ test('persists successful audits and serves shared history routes', async () => 
     const createResponse = await app.inject({
       method: 'POST',
       url: '/api/audits',
-      payload: { imageBase64: 'aGVsbG8=', mimeType: 'image/png', originalFilename: 'box.png' },
+      payload: { imageBase64: 'iVBORw0KGgo=', mimeType: 'image/png', originalFilename: 'box.png' },
     })
     strictEqual(createResponse.statusCode, 200)
     strictEqual(createResponse.json().historyId, item.id)
@@ -142,6 +142,112 @@ test('persists successful audits and serves shared history routes', async () => 
     const detailResponse = await app.inject({ method: 'GET', url: `/api/audits/${item.id}` })
     strictEqual(detailResponse.statusCode, 200)
     deepStrictEqual(detailResponse.json().data, { ...item, feedback: null })
+  } finally {
+    await app.close()
+  }
+})
+
+test('uses the detected JPEG MIME type for both the audit and audit history', async () => {
+  let auditInput: unknown
+  let historyInput: unknown
+  const app = await createApp({
+    checkDatabase: async () => true,
+    audit: {
+      audit: async input => {
+        auditInput = input
+        return successfulAudit
+      },
+    },
+    history: {
+      record: async input => {
+        historyInput = input
+        return { id: 'item-1', batchId: 'batch-1' }
+      },
+      list: async options => ({ items: [], total: 0, ...options }),
+      get: async () => null,
+    },
+  })
+
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/audits',
+      payload: { imageBase64: '/9j/', mimeType: 'image/png', originalFilename: 'box.png' },
+    })
+
+    strictEqual(response.statusCode, 200)
+    deepStrictEqual(auditInput, {
+      imageBase64: '/9j/',
+      mimeType: 'image/jpeg',
+      originalFilename: 'box.png',
+    })
+    strictEqual((historyInput as { mediaType: string }).mediaType, 'image/jpeg')
+  } finally {
+    await app.close()
+  }
+})
+
+test('recognizes PNG, JPEG, GIF, and WebP image headers before auditing', async () => {
+  const received: unknown[] = []
+  const app = await createApp({
+    checkDatabase: async () => true,
+    audit: { audit: async input => { received.push(input); return successfulAudit } },
+  })
+
+  try {
+    const cases = [
+      { imageBase64: 'iVBORw0KGgo=', mimeType: 'image/png' },
+      { imageBase64: '/9j/', mimeType: 'image/jpeg' },
+      { imageBase64: 'R0lGODlh', mimeType: 'image/gif' },
+      { imageBase64: 'UklGRgAAAABXRUJQ', mimeType: 'image/webp' },
+    ]
+
+    for (const payload of cases) {
+      const response = await app.inject({ method: 'POST', url: '/api/audits', payload })
+      strictEqual(response.statusCode, 200)
+    }
+    deepStrictEqual(received, cases)
+  } finally {
+    await app.close()
+  }
+})
+
+test('rejects unrecognized image bytes before invoking the audit service', async () => {
+  let called = false
+  const app = await createApp({
+    checkDatabase: async () => true,
+    audit: { audit: async () => { called = true; return successfulAudit } },
+  })
+
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/audits',
+      payload: { imageBase64: 'aGVsbG8=', mimeType: 'image/png' },
+    })
+
+    strictEqual(response.statusCode, 400)
+    deepStrictEqual(response.json(), { success: false, error: 'Invalid audit input' })
+    strictEqual(called, false)
+  } finally {
+    await app.close()
+  }
+})
+
+test('accepts Base64 representing a 30 MiB image at the audit route', async () => {
+  let receivedLength = 0
+  const app = await createApp({
+    checkDatabase: async () => true,
+    audit: { audit: async input => { receivedLength = input.imageBase64.length; return successfulAudit } },
+  })
+
+  try {
+    const pngPrefix = 'iVBORw0KGgo'
+    const imageBase64 = `${pngPrefix}${'A'.repeat(MAX_IMAGE_BASE64_LENGTH - pngPrefix.length)}`
+    const response = await app.inject({ method: 'POST', url: '/api/audits', payload: { imageBase64, mimeType: 'image/png' } })
+    strictEqual(response.statusCode, 200)
+    strictEqual(receivedLength, MAX_IMAGE_BASE64_LENGTH)
+    strictEqual(Math.floor((receivedLength * 3) / 4), MAX_AUDIT_IMAGE_BYTES)
   } finally {
     await app.close()
   }
@@ -414,7 +520,7 @@ test('rejects invalid MIME types, malformed base64, and oversized image payloads
     strictEqual(invalidMime.statusCode, 400)
     strictEqual(invalidBase64.statusCode, 400)
     strictEqual(oversized.statusCode, 400)
-    strictEqual(oversizedBody.statusCode, 413)
+    strictEqual(oversizedBody.statusCode, 400)
     strictEqual(called, false)
   } finally {
     await app.close()
