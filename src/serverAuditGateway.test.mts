@@ -11,7 +11,15 @@ import {
   rulesApiUrl,
   SharedRuleApiError,
   updateServerRule,
+  fetchServerTaskHistory,
+  fetchServerTaskHistoryItem,
 } from './serverAuditGateway.ts'
+
+test('loads task history with encoded filters and preserves task detail', async () => {
+  const originalFetch = globalThis.fetch; const urls: string[] = []
+  globalThis.fetch = async input => { urls.push(String(input)); return new Response(JSON.stringify({ success: true, data: String(input).includes('batch%2F1') ? { batchId: 'batch/1', status: 'completed', reviewStatus: 'blocked', salesChannel: 'online', fileCount: 1, createdAt: 'x', result: { checks: [] }, items: [{ id: 'item', batchId: 'batch/1', originalFilename: 'x.png', mediaType: 'image/png', fileSize: 1, status: 'completed', extraction: { fields: {} }, createdAt: 'x' }] } : { items: [], total: 0, page: 1, pageSize: 20 } })) }
+  try { await fetchServerTaskHistory('https://packcheck.example', 1, 20, { search: '产品 A / 客户%', status: 'processing' }); const detail = await fetchServerTaskHistoryItem('batch/1', 'https://packcheck.example'); strictEqual(urls[0]?.includes('/api/audit-tasks?page=1&pageSize=20&search=%E4%BA%A7%E5%93%81+A+%2F+%E5%AE%A2%E6%88%B7%25&status=processing'), true); strictEqual(urls[1], 'https://packcheck.example/api/audit-tasks/batch%2F1'); strictEqual(detail.reviewStatus, 'blocked'); strictEqual(detail.items[0]?.extraction !== undefined, true) } finally { globalThis.fetch = originalFetch }
+})
 
 test('posts only the audit image input to the PackCheck API', async () => {
   const originalFetch = globalThis.fetch
@@ -73,6 +81,12 @@ test('preserves the server audit history id for post-audit feedback', async () =
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('posts the complete task audit contract and preserves batch response fields', async () => {
+  const originalFetch = globalThis.fetch; let requestInit: RequestInit | undefined
+  globalThis.fetch = async (_input, init) => { requestInit = init; return new Response(JSON.stringify({ success: true, batchId: 'batch-1', historyId: 'batch-1', data: { overallStatus: 'passed', coreChecksComplete: true, checks: [] } })) }
+  try { const response = await createServerAuditGateway('https://packcheck.example').auditTask!({ auditMode: 'comparison', productName: '产品', customerName: '客户', salesChannel: 'online', referenceFiles: [{ imageBase64: 'aA==', mimeType: 'image/png', originalFilename: 'reference.png' }], packageFiles: [{ imageBase64: 'Yg==', mimeType: 'image/png', originalFilename: 'package.png' }] }); const body = JSON.parse(String(requestInit?.body)); strictEqual(requestInit?.method, 'POST'); strictEqual(body.auditMode, 'comparison'); strictEqual(body.productName, '产品'); strictEqual(body.customerName, '客户'); strictEqual(body.salesChannel, 'online'); strictEqual(body.referenceFiles.length, 1); strictEqual(body.packageFiles.length, 1); strictEqual(response.batchId, 'batch-1'); strictEqual(response.historyId, 'batch-1'); strictEqual((response.data as { overallStatus: string }).overallStatus, 'passed') } finally { globalThis.fetch = originalFetch }
 })
 
 test('saves feedback through the existing audit resource', async () => {

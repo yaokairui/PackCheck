@@ -4,6 +4,24 @@ export interface AuditInput {
   originalFilename?: string
 }
 
+export type AuditMode = 'document' | 'comparison'
+export type SalesChannel = 'online' | 'offline' | 'unspecified'
+
+export interface AuditSourceFile {
+  imageBase64: string
+  mimeType: string
+  originalFilename: string
+}
+
+export interface AuditTaskInput {
+  auditMode: AuditMode
+  productName?: string
+  customerName?: string
+  salesChannel: SalesChannel
+  referenceFiles: AuditSourceFile[]
+  packageFiles: AuditSourceFile[]
+}
+
 export interface AuditResponse {
   success: boolean
   data?: unknown
@@ -11,6 +29,11 @@ export interface AuditResponse {
   historyId?: string
 }
 
+export interface AuditTaskResponse extends AuditResponse {
+  batchId?: string
+}
+
 export interface AuditGateway {
   audit(input: AuditInput): Promise<AuditResponse>
+  auditTask?(input: AuditTaskInput): Promise<AuditTaskResponse>
 }

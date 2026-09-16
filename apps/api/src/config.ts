@@ -10,6 +10,7 @@ export interface AiEnvironmentConfig {
   model: string
   apiKey: string
   customInstructions: string
+  thinkingMode?: 'disabled' | 'enabled'
 }
 
 type ApiEnvironment = Readonly<Record<string, string | undefined>>
@@ -40,11 +41,14 @@ export function loadApiConfig(env: ApiEnvironment): ApiConfig {
 }
 
 export function loadAiConfig(env: ApiEnvironment): AiEnvironmentConfig {
+  const rawThinkingMode = env.AI_THINKING_MODE?.trim().toLowerCase()
+  if (rawThinkingMode && rawThinkingMode !== 'unset' && rawThinkingMode !== 'disabled' && rawThinkingMode !== 'enabled') throw new Error('AI_THINKING_MODE must be disabled, enabled, or unset')
   return {
     baseUrl: env.AI_BASE_URL?.trim() || 'https://api.deepseek.com/v1',
     model: env.AI_MODEL?.trim() || 'deepseek-v4-flash-vision-exp',
     apiKey: env.AI_API_KEY?.trim() || '',
     customInstructions: env.AI_CUSTOM_INSTRUCTIONS?.trim() || '',
+    ...(rawThinkingMode === 'disabled' || rawThinkingMode === 'enabled' ? { thinkingMode: rawThinkingMode } : {}),
   }
 }
 

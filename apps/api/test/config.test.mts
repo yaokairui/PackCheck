@@ -40,6 +40,14 @@ test('loads AI provider configuration from API environment only', () => {
   })
 })
 
+test('loads only recognized server-side Stage A thinking modes', () => {
+  strictEqual(loadAiConfig({ AI_THINKING_MODE: ' disabled ' }).thinkingMode, 'disabled')
+  strictEqual(loadAiConfig({ AI_THINKING_MODE: 'enabled' }).thinkingMode, 'enabled')
+  strictEqual(loadAiConfig({}).thinkingMode, undefined)
+  strictEqual(loadAiConfig({ AI_THINKING_MODE: 'unset' }).thinkingMode, undefined)
+  throws(() => loadAiConfig({ AI_THINKING_MODE: 'automatic' }), /AI_THINKING_MODE/)
+})
+
 test('defaults and overrides the narrowly scoped CORS origin', () => {
   strictEqual(loadCorsOrigin({}), 'http://localhost:5173')
   strictEqual(loadCorsOrigin({ CORS_ORIGIN: ' https://internal.example ' }), 'https://internal.example')

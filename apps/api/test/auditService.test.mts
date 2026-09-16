@@ -1,7 +1,7 @@
 import { deepStrictEqual, strictEqual } from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createOpenAiAuditService, type AiConfig } from '../src/auditService.ts'
+import { AUDIT_REQUEST_TIMEOUT_MS, CONNECTION_TEST_TIMEOUT_MS, MAX_PROVIDER_IMAGE_BYTES, createOpenAiAuditService, type AiConfig } from '../src/auditService.ts'
 
 const config: AiConfig = {
   baseUrl: 'https://provider.example/v1',
@@ -24,7 +24,7 @@ test('sends the server-only AI configuration and parses structured content', asy
     }), { status: 200 })
   })
 
-  const response = await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' })
+  const response = await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' })
 
   strictEqual(response.success, true)
   strictEqual((response.data as { violations: unknown[] }).violations.length, 1)
@@ -33,8 +33,78 @@ test('sends the server-only AI configuration and parses structured content', asy
   strictEqual(requestInit?.headers && (requestInit.headers as Record<string, string>).Authorization, 'Bearer server-secret')
   const body = JSON.parse(String(requestInit?.body))
   strictEqual(body.model, 'vision-model')
+  strictEqual(body.max_tokens, 16_000)
   strictEqual(body.messages[0].content[0].text.includes('额外检查过敏原。'), true)
-  strictEqual(body.messages[0].content[1].image_url.url, 'data:image/png;base64,aGVsbG8=')
+  strictEqual(body.messages[0].content[1].image_url.url, 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC')
+})
+
+test('logs only image size metadata before sending a small image to the provider', async () => {
+  const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = []
+  const service = createOpenAiAuditService(config, async () => new Response(JSON.stringify({
+    choices: [{ message: { content: JSON.stringify({ violations: [], suggestions: [] }) } }],
+  }), { status: 200 }), undefined, 30_000, (event, details) => diagnostics.push({ event, details }))
+
+  const response = await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' })
+
+  strictEqual(response.success, true)
+  deepStrictEqual(diagnostics.filter(item => item.event === 'audit_image_payload'), [{
+    event: 'audit_image_payload',
+    details: {
+      category: 'image_payload',
+      estimatedBytes: 93,
+      base64Length: 124,
+      mimeType: 'image/png',
+    },
+  }])
+})
+
+test('allows images at or below 30 MiB and rejects larger images before provider invocation', async () => {
+  const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = []
+  let providerCalls = 0
+  const service = createOpenAiAuditService(config, async () => {
+    providerCalls += 1
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ violations: [], suggestions: [] }) } }] }), { status: 200 })
+  }, undefined, 30_000, (event, details) => diagnostics.push({ event, details }), undefined, async (base64, mimeType) => ({
+    base64,
+    mimeType: mimeType as 'image/png',
+    originalWidth: 1,
+    originalHeight: 1,
+    width: 1,
+    height: 1,
+    originalBytes: 1,
+    normalizedBytes: 1,
+    resized: false,
+  }))
+
+  const atLimit = 'A'.repeat(Math.ceil(MAX_PROVIDER_IMAGE_BYTES / 3) * 4)
+  const belowLimit = atLimit.slice(0, -4)
+  strictEqual((await service.audit({ imageBase64: belowLimit, mimeType: 'image/jpeg' })).success, true)
+  strictEqual((await service.audit({ imageBase64: atLimit, mimeType: 'image/jpeg' })).success, true)
+  deepStrictEqual(await service.audit({ imageBase64: `${atLimit}AAAA`, mimeType: 'image/jpeg' }), { success: false, error: 'image_payload_too_large' })
+  strictEqual(providerCalls, 2)
+  strictEqual(JSON.stringify(diagnostics).includes('data:image'), false)
+  strictEqual(JSON.stringify(diagnostics).includes('A'.repeat(128)), false)
+})
+
+test('sends normalized image data to the provider when resizing is required', async () => {
+  let requestBody: Record<string, any> | undefined
+  const service = createOpenAiAuditService(config, async (_input, init) => {
+    requestBody = JSON.parse(String(init?.body))
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ violations: [], suggestions: [] }) } }] }), { status: 200 })
+  }, undefined, 30_000, undefined, undefined, async () => ({
+    base64: 'bmV3LWltYWdl',
+    mimeType: 'image/png',
+    originalWidth: 11_418,
+    originalHeight: 6_399,
+    width: 7_680,
+    height: 4_303,
+    originalBytes: 9,
+    normalizedBytes: 8,
+    resized: true,
+  }))
+
+  strictEqual((await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' })).success, true)
+  strictEqual(requestBody?.messages[0].content[1].image_url.url, 'data:image/png;base64,bmV3LWltYWdl')
 })
 
 test('returns a safe error when the provider rejects the request', async () => {
@@ -42,9 +112,54 @@ test('returns a safe error when the provider rejects the request', async () => {
     new Response('provider body containing server-secret', { status: 503 })
   ))
 
-  const response = await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' })
+  const response = await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' })
 
   deepStrictEqual(response, { success: false, error: 'AI provider request failed (503)' })
+})
+
+test('logs a bounded redacted diagnostic when a provider rejects an image request', async () => {
+  const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = []
+  const service = createOpenAiAuditService(config, async () => (
+    new Response(JSON.stringify({ error: { message: 'Authorization: Bearer sk_provider-secret server-secret data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC' } }), { status: 400 })
+  ), undefined, 30_000, (event, details) => diagnostics.push({ event, details }))
+
+  const response = await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' })
+
+  deepStrictEqual(response, { success: false, error: 'AI provider request failed (400)' })
+  deepStrictEqual(diagnostics.filter(item => item.event === 'provider_failure'), [{
+    event: 'provider_failure',
+    details: {
+      status: 400,
+      category: 'request_error',
+      responsePreview: '{"error":{"message":"Authorization: Bearer [redacted] [redacted] [redacted data URL]"}}',
+    },
+  }])
+})
+
+test('logs classified diagnostics for authentication and quota provider responses', async () => {
+  const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = []
+  const logger = (event: string, details: Record<string, unknown>) => diagnostics.push({ event, details })
+  const unauthorized = createOpenAiAuditService(config, async () => new Response('invalid key', { status: 401 }), undefined, 30_000, logger)
+  const forbidden = createOpenAiAuditService(config, async () => new Response('forbidden', { status: 403 }), undefined, 30_000, logger)
+  const limited = createOpenAiAuditService(config, async () => new Response('rate limit', { status: 429 }), undefined, 30_000, logger)
+
+  deepStrictEqual(await unauthorized.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' }), { success: false, error: 'authentication_error' })
+  deepStrictEqual(await forbidden.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' }), { success: false, error: 'authentication_error' })
+  deepStrictEqual(await limited.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' }), { success: false, error: 'quota_error' })
+  const providerDiagnostics = diagnostics.filter(item => item.event === 'provider_failure')
+  deepStrictEqual(providerDiagnostics.map(item => item.details.category), ['authentication_error', 'authentication_error', 'quota_error'])
+  deepStrictEqual(providerDiagnostics.map(item => item.details.status), [401, 403, 429])
+})
+
+test('bounds a provider error preview to a short diagnostic', async () => {
+  const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = []
+  const service = createOpenAiAuditService(config, async () => new Response('x'.repeat(1_000), { status: 503 }), undefined, 30_000, (event, details) => diagnostics.push({ event, details }))
+
+  await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' })
+
+  const preview = diagnostics.find(item => item.event === 'provider_failure')?.details.responsePreview
+  if (typeof preview !== 'string') throw new Error('Expected a provider error preview')
+  strictEqual(preview.length <= 500, true)
 })
 
 test('returns a safe error when the provider response is malformed', async () => {
@@ -52,7 +167,7 @@ test('returns a safe error when the provider response is malformed', async () =>
     new Response(JSON.stringify({ choices: [] }), { status: 200 })
   ))
 
-  const response = await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' })
+  const response = await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' })
 
   deepStrictEqual(response, { success: false, error: 'AI provider response was malformed' })
 })
@@ -60,7 +175,35 @@ test('returns a safe error when the provider response is malformed', async () =>
 test('classifies invalid provider JSON as a parse error', async () => {
   const service = createOpenAiAuditService(config, async () => new Response('not-json', { status: 200 }))
 
-  deepStrictEqual(await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' }), { success: false, error: 'parse_error' })
+  deepStrictEqual(await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' }), { success: false, error: 'parse_error' })
+})
+
+test('logs safe metadata when a successful provider response is not JSON', async () => {
+  const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = []
+  const unsafeBody = 'reasoning_content: private-thought data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC Authorization: Bearer sk-provider-secret server-secret'
+  const service = createOpenAiAuditService(config, async () => new Response(unsafeBody, {
+    status: 200,
+    headers: {
+      'content-type': 'text/plain; charset=utf-8',
+      'content-length': String(unsafeBody.length),
+      'x-request-id': 'provider-request-1',
+    },
+  }), undefined, 30_000, (event, details) => diagnostics.push({ event, details }))
+
+  deepStrictEqual(await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' }), { success: false, error: 'parse_error' })
+
+  const diagnostic = diagnostics.find(item => item.event === 'audit_result_parse_failure')
+  deepStrictEqual(diagnostic?.details.status, 200)
+  deepStrictEqual(diagnostic?.details.responseContentType, 'text/plain; charset=utf-8')
+  deepStrictEqual(diagnostic?.details.responseContentLength, String(unsafeBody.length))
+  deepStrictEqual(diagnostic?.details.providerRequestId, 'provider-request-1')
+  deepStrictEqual(diagnostic?.details.parseStage, 'provider_response_json')
+  strictEqual(typeof diagnostic?.details.errorName, 'string')
+  const serialized = JSON.stringify(diagnostic)
+  strictEqual(serialized.includes('private-thought'), false)
+  strictEqual(serialized.includes('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC'), false)
+  strictEqual(serialized.includes('sk-provider-secret'), false)
+  strictEqual(serialized.includes('server-secret'), false)
 })
 
 test('preserves readable non-JSON provider content for the UI', async () => {
@@ -70,7 +213,7 @@ test('preserves readable non-JSON provider content for the UI', async () => {
     }), { status: 200 })
   ))
 
-  const response = await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' })
+  const response = await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' })
 
   strictEqual(response.success, true)
   strictEqual((response.data as { fallbackText?: string }).fallbackText, '建议补充适用人群说明。')
@@ -91,7 +234,7 @@ test('joins text parts when a vision provider returns array content', async () =
     }), { status: 200 })
   ))
 
-  const response = await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' })
+  const response = await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' })
 
   strictEqual(response.success, true)
   strictEqual((response.data as { fallbackText?: string }).fallbackText, '审核摘要\n\n建议补充净含量。')
@@ -105,9 +248,34 @@ test('reports truncated provider output instead of treating it as an empty resul
   ))
 
   deepStrictEqual(
-    await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' }),
+    await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' }),
     { success: false, error: 'output_truncated' },
   )
+})
+
+test('does not expose reasoning content when a successful provider response has no final content', async () => {
+  const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = []
+  const service = createOpenAiAuditService(config, async () => (
+    new Response(JSON.stringify({
+      choices: [{ message: { content: '', reasoning_content: 'private chain of thought' }, finish_reason: 'stop' }],
+    }), { status: 200 })
+  ), undefined, 30_000, (event, details) => diagnostics.push({ event, details }))
+
+  deepStrictEqual(
+    await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' }),
+    { success: false, error: 'AI provider response was malformed' },
+  )
+  deepStrictEqual(diagnostics.filter(item => item.event === 'abnormal_provider_content'), [{
+    event: 'abnormal_provider_content',
+    details: {
+      status: 200,
+      choicesLength: 1,
+      contentType: 'string',
+      contentLength: 0,
+      finishReason: 'stop',
+      hasReasoningContent: true,
+    },
+  }])
 })
 
 test('emits bounded safe diagnostics for abnormal provider content', async () => {
@@ -119,7 +287,7 @@ test('emits bounded safe diagnostics for abnormal provider content', async () =>
     }), { status: 200 })
   ), undefined, 30_000, (event, details) => diagnostics.push({ event, details }))
 
-  await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' })
+  await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' })
 
   const serialized = JSON.stringify(diagnostics)
   strictEqual(diagnostics.some(item => item.details.status === 200), true)
@@ -127,7 +295,7 @@ test('emits bounded safe diagnostics for abnormal provider content', async () =>
   strictEqual(diagnostics.some(item => item.details.contentType === 'array'), true)
   strictEqual(diagnostics.some(item => item.details.finishReason === 'stop'), true)
   strictEqual(serialized.includes('server-secret'), false)
-  strictEqual(serialized.includes('aGVsbG8='), false)
+  strictEqual(serialized.includes('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC'), false)
   strictEqual(serialized.length < 9_000, true)
 })
 
@@ -142,7 +310,7 @@ test('builds the server prompt from the shared enabled rules', async () => {
     { id: 'disabled', name: '停用规则', severity: 'required', instruction: '绝不能出现', enabled: false, builtin: false },
   ])
 
-  const response = await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' })
+  const response = await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' })
   strictEqual(response.success, true)
   strictEqual(prompt.includes('必须出现'), true)
   strictEqual(prompt.includes('绝不能出现'), false)
@@ -155,7 +323,7 @@ test('does not call the AI provider when shared rules cannot be loaded', async (
     return new Response('{}', { status: 200 })
   }, async () => { throw new Error('database unavailable') })
 
-  const response = await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' })
+  const response = await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' })
   deepStrictEqual(response, { success: false, error: 'Shared rules are unavailable' })
   strictEqual(called, false)
 })
@@ -192,7 +360,7 @@ test('reports when the configured model does not support image_url', async () =>
     new Response(JSON.stringify({ error: { message: 'This model does not support image' } }), { status: 400 })
   ))
 
-  deepStrictEqual(await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' }), { success: false, error: 'vision_model_required' })
+  deepStrictEqual(await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' }), { success: false, error: 'vision_model_required' })
 })
 
 test('classifies invalid credentials and quota failures during connection tests', async () => {
@@ -213,8 +381,29 @@ test('times out connection tests and audits through AbortController', async () =
   const waitForAbort = (_input: string | URL | Request, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
     init?.signal?.addEventListener('abort', () => reject(new DOMException('timed out', 'AbortError')), { once: true })
   })
-  const service = createOpenAiAuditService(config, waitForAbort, async () => [], 5)
+  const service = createOpenAiAuditService(config, waitForAbort, async () => [], 5, undefined, 5)
 
   deepStrictEqual(await service.testConnection(), { success: false, error: 'timeout_error' })
-  deepStrictEqual(await service.audit({ imageBase64: 'aGVsbG8=', mimeType: 'image/png' }), { success: false, error: 'timeout_error' })
+  deepStrictEqual(await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' }), { success: false, error: 'timeout_error' })
+})
+
+test('uses a longer timeout for audits than connection tests', () => {
+  strictEqual(CONNECTION_TEST_TIMEOUT_MS, 30_000)
+  strictEqual(AUDIT_REQUEST_TIMEOUT_MS, 120_000)
+})
+
+test('classifies an abort while reading a successful audit response as a timeout', async () => {
+  const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = []
+  const service = createOpenAiAuditService(config, async (_input, init) => {
+    const response = new Response('{}', { status: 200 })
+    Object.defineProperty(response, 'json', {
+      value: () => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('body read timed out', 'AbortError')), { once: true })
+      }),
+    })
+    return response
+  }, async () => [], 30_000, (event, details) => diagnostics.push({ event, details }), 5)
+
+  deepStrictEqual(await service.audit({ imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC', mimeType: 'image/png' }), { success: false, error: 'timeout_error' })
+  deepStrictEqual(diagnostics.find(item => item.event === 'audit_result_parse_failure')?.details.category, 'timeout_error')
 })

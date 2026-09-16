@@ -1,4 +1,4 @@
-import type { AuditGateway, AuditResponse } from './auditContract.ts'
+import type { AuditGateway, AuditResponse, AuditTaskInput, AuditTaskResponse } from './auditContract.ts'
 import type { AuditRule, RuleSeverity } from './auditRules.ts'
 import type { AuditFeedback, AuditFeedbackInput } from './auditFeedback.ts'
 
@@ -23,6 +23,12 @@ export interface ServerHistoryList {
   page: number
   pageSize: number
 }
+export type ServerTaskLifecycleStatus = 'pending' | 'processing' | 'completed' | 'failed'
+export type ServerTaskReviewStatus = 'passed' | 'needs_review' | 'blocked'
+export interface ServerTaskHistoryItem { batchId: string; auditMode?: 'document' | 'comparison'; productName?: string; customerName?: string; salesChannel: 'online' | 'offline' | 'unspecified'; reviewStatus?: ServerTaskReviewStatus; status: ServerTaskLifecycleStatus; fileCount: number; createdAt: string; completedAt?: string }
+export interface ServerTaskHistoryFile { id: string; batchId: string; originalFilename: string; mediaType: string; fileSize: number; status: ServerTaskLifecycleStatus; inputRole?: 'reference' | 'package'; extraction: unknown; errorMessage?: string; createdAt: string; startedAt?: string; completedAt?: string }
+export interface ServerTaskHistoryDetail extends ServerTaskHistoryItem { result: unknown; errorMessage?: string; items: ServerTaskHistoryFile[] }
+export interface ServerTaskHistoryList { items: ServerTaskHistoryItem[]; total: number; page: number; pageSize: number }
 
 export type ServerRule = AuditRule & {
   version: number
@@ -70,6 +76,10 @@ export function historyApiUrl(baseUrl = configuredApiUrl(), id?: string): string
   const base = auditApiUrl(baseUrl)
   return id ? `${base}/${encodeURIComponent(id)}` : base
 }
+export function taskHistoryApiUrl(baseUrl = configuredApiUrl(), batchId?: string): string { const base = baseUrl.trim().replace(/\/$/, ''); const root = !base ? '/api/audit-tasks' : base.endsWith('/api') ? `${base}/audit-tasks` : `${base}/api/audit-tasks`; return batchId ? `${root}/${encodeURIComponent(batchId)}` : root }
+
+export async function fetchServerTaskHistory(baseUrl = configuredApiUrl(), page = 1, pageSize = 20, filters: { search?: string; status?: Exclude<ServerTaskLifecycleStatus, 'all'> } = {}): Promise<ServerTaskHistoryList> { const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) }); if (filters.search) query.set('search', filters.search); if (filters.status) query.set('status', filters.status); const response = await fetch(`${taskHistoryApiUrl(baseUrl)}?${query}`); if (!response.ok) await readApiError(response, `任务历史加载失败 (${response.status})`); const payload = await response.json() as { success?: boolean; data?: ServerTaskHistoryList; error?: string }; if (!payload.success || !payload.data) throw new SharedRuleApiError(payload.error || '任务历史加载失败', response.status); return payload.data }
+export async function fetchServerTaskHistoryItem(batchId: string, baseUrl = configuredApiUrl()): Promise<ServerTaskHistoryDetail> { const response = await fetch(taskHistoryApiUrl(baseUrl, batchId)); if (!response.ok) await readApiError(response, `任务详情加载失败 (${response.status})`); const payload = await response.json() as { success?: boolean; data?: ServerTaskHistoryDetail; error?: string }; if (!payload.success || !payload.data) throw new SharedRuleApiError(payload.error || '任务详情加载失败', response.status); return payload.data }
 
 export function rulesApiUrl(baseUrl = configuredApiUrl(), id?: string): string {
   const base = baseUrl.trim().replace(/\/$/, '')
@@ -158,6 +168,16 @@ export function createServerAuditGateway(baseUrl = configuredApiUrl()): AuditGat
       } catch (error) {
         return { success: false, error: 'PackCheck 服务器暂时无法连接，请检查公司网络或联系管理员。' }
       }
+    },
+    async auditTask(input: AuditTaskInput): Promise<AuditTaskResponse> {
+      try {
+        const response = await fetch(auditApiUrl(baseUrl), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+        })
+        const result = await response.json() as AuditTaskResponse
+        if (!response.ok) return { success: false, error: typeof result.error === 'string' ? result.error : `审核服务失败 (${response.status})` }
+        return result
+      } catch { return { success: false, error: 'PackCheck 服务器暂时无法连接，请检查公司网络或联系管理员。' } }
     },
   }
 }

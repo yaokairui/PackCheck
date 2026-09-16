@@ -1,17 +1,52 @@
 import Fastify, { type FastifyInstance } from 'fastify'
 
-import type { AiConnectionTestResponse, ServerAuditInput, ServerAuditResponse } from './auditService.ts'
+import type { AiConnectionTestResponse, ServerAuditInput, ServerAuditResponse, AuditExtractionInput, AuditReviewInput } from './auditService.ts'
+import type { AuditExtraction } from './auditExtraction.ts'
+import type { AuditResult } from '../../../src/auditResult.ts'
+import type { AuditTaskInput as StoredAuditTaskInput } from './auditHistory.ts'
 import { AUDIT_FEEDBACK_ERROR_TYPES, type AuditFeedbackStore } from './auditFeedback.ts'
-import type { AuditHistoryListOptions, AuditHistoryStatusFilter, AuditHistoryStore } from './auditHistory.ts'
+import type { AuditHistoryListOptions, AuditHistoryStatusFilter, AuditTaskHistoryListOptions, AuditTaskHistoryStatusFilter, AuditHistoryStore } from './auditHistory.ts'
 import type { RuleInput, RulePatch, RuleStore } from './rules.ts'
 
-const MAX_IMAGE_BASE64_LENGTH = 10 * 1024 * 1024
-const MAX_BODY_LENGTH = 12 * 1024 * 1024
+export const MAX_AUDIT_IMAGE_BYTES = 30 * 1024 * 1024
+export const MAX_IMAGE_BASE64_LENGTH = Math.ceil(MAX_AUDIT_IMAGE_BYTES / 3) * 4
+export const MAX_BODY_LENGTH = 48 * 1024 * 1024
+export const MAX_AUDIT_TASK_FILES = 12
 const DEFAULT_CORS_ORIGIN = 'http://localhost:5173'
 const PACKAGED_ELECTRON_ORIGIN = 'null'
 
+function detectedImageMimeType(imageBase64: string): string | undefined {
+  const header = Buffer.from(imageBase64.slice(0, 24), 'base64')
+  if (header.length >= 8 &&
+    header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47 &&
+    header[4] === 0x0d && header[5] === 0x0a && header[6] === 0x1a && header[7] === 0x0a) return 'image/png'
+  if (header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) return 'image/jpeg'
+  if (header.length >= 6 &&
+    header[0] === 0x47 && header[1] === 0x49 && header[2] === 0x46 &&
+    ((header[3] === 0x38 && header[4] === 0x37 && header[5] === 0x61) ||
+      (header[3] === 0x38 && header[4] === 0x39 && header[5] === 0x61))) return 'image/gif'
+  if (header.length >= 12 &&
+    header[0] === 0x52 && header[1] === 0x49 && header[2] === 0x46 && header[3] === 0x46 &&
+    header[8] === 0x57 && header[9] === 0x45 && header[10] === 0x42 && header[11] === 0x50) return 'image/webp'
+  return undefined
+}
+
+function validateTaskFile(value: unknown): { imageBase64: string; mimeType: string; originalFilename: string; detectedMimeType: string; fileSize: number } | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const file = value as Record<string, unknown>
+  const imageBase64 = typeof file.imageBase64 === 'string' ? file.imageBase64.trim() : ''
+  const mimeType = typeof file.mimeType === 'string' ? file.mimeType.trim().toLowerCase() : ''
+  if (!imageBase64 || imageBase64.length > MAX_IMAGE_BASE64_LENGTH || imageBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(imageBase64)) return undefined
+  if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'].includes(mimeType)) return undefined
+  const detected = detectedImageMimeType(imageBase64)
+  if (!detected) return undefined
+  return { imageBase64, mimeType, detectedMimeType: detected, originalFilename: typeof file.originalFilename === 'string' && file.originalFilename.trim() ? file.originalFilename.trim().slice(0, 255) : '未命名文件', fileSize: Math.floor((imageBase64.length * 3) / 4) - (imageBase64.endsWith('==') ? 2 : imageBase64.endsWith('=') ? 1 : 0) }
+}
+
 export interface AuditService {
   audit(input: ServerAuditInput): Promise<ServerAuditResponse>
+  extractAuditImage?: (input: AuditExtractionInput) => Promise<AuditExtraction>
+  reviewAuditExtractions?: (input: AuditReviewInput) => Promise<AuditResult>
   testConnection?: () => Promise<AiConnectionTestResponse>
 }
 
@@ -131,6 +166,59 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
     }
 
     const input = body as Partial<ServerAuditInput>
+    if ('auditMode' in body || 'referenceFiles' in body || 'packageFiles' in body) {
+      const task = body as Partial<StoredAuditTaskInput> & { referenceFiles?: unknown; packageFiles?: unknown }
+      const auditMode = task.auditMode
+      const salesChannel = task.salesChannel ?? 'unspecified'
+      if (auditMode !== 'document' && auditMode !== 'comparison') return reply.code(400).send({ success: false, error: 'Invalid audit mode' })
+      if (salesChannel !== 'online' && salesChannel !== 'offline' && salesChannel !== 'unspecified') return reply.code(400).send({ success: false, error: 'Invalid sales channel' })
+      const references = Array.isArray(task.referenceFiles) ? task.referenceFiles : []
+      const packages = Array.isArray(task.packageFiles) ? task.packageFiles : []
+      if (references.length < 1 || (auditMode === 'comparison' && packages.length < 1)) return reply.code(400).send({ success: false, error: auditMode === 'comparison' ? 'Comparison audits require reference and package files' : 'Document audits require a reference file' })
+      if (references.length + packages.length > MAX_AUDIT_TASK_FILES) return reply.code(413).send({ success: false, error: 'Too many audit files' })
+      if (typeof task.productName === 'string' && task.productName.trim().length > 200) return reply.code(400).send({ success: false, error: 'Product name is too long' })
+      if (typeof task.customerName === 'string' && task.customerName.trim().length > 200) return reply.code(400).send({ success: false, error: 'Customer name is too long' })
+      const validated = [...references.map(file => ({ file, inputRole: 'reference' as const })), ...packages.map(file => ({ file, inputRole: 'package' as const }))].map(item => ({ ...item, validated: validateTaskFile(item.file) }))
+      if (validated.some(item => !item.validated)) return reply.code(400).send({ success: false, error: 'Invalid audit file' })
+      const files = validated.map(item => ({ originalFilename: item.validated!.originalFilename, mediaType: item.validated!.detectedMimeType, fileSize: item.validated!.fileSize, inputRole: item.inputRole }))
+      const productName = typeof task.productName === 'string' ? task.productName.trim() || undefined : undefined
+      const customerName = typeof task.customerName === 'string' ? task.customerName.trim() || undefined : undefined
+      if (!deps.audit?.extractAuditImage || !deps.audit.reviewAuditExtractions || !deps.history?.recordTask || !deps.history.markTaskProcessing || !deps.history.markItemProcessing || !deps.history.saveItemExtraction || !deps.history.completeTask || !deps.history.failTask || !deps.history.failTaskAndRemainingItems) return reply.code(503).send({ success: false, error: 'Audit task processing unavailable' })
+      let history: Awaited<ReturnType<NonNullable<typeof deps.history.recordTask>>>
+      try {
+        history = await deps.history.recordTask({ auditMode, productName, customerName, salesChannel, files, response: { success: true, data: {} } })
+      } catch { return reply.code(500).send({ success: false, error: 'Audit task persistence failed' }) }
+      try {
+        await deps.history.markTaskProcessing(history.batchId)
+        const extractions: AuditExtraction[] = []
+        for (const identity of history.items) {
+          const item = validated[identity.inputIndex]
+          if (!item || item.inputRole !== identity.inputRole) throw new Error('task_input_mapping_error')
+          await deps.history.markItemProcessing(identity.id)
+          try {
+            const extraction = await deps.audit.extractAuditImage({ imageBase64: item.validated!.imageBase64, mimeType: item.validated!.detectedMimeType, originalFilename: item.validated!.originalFilename, role: identity.inputRole })
+            await deps.history.saveItemExtraction(identity.id, extraction)
+            extractions.push(extraction)
+          } catch (error) {
+            const safeError = error instanceof Error ? error.message : 'request_error'
+            await deps.history.failTaskAndRemainingItems(history.batchId, identity.id, safeError)
+            return reply.code(502).send({ success: false, error: 'Audit image extraction failed', batchId: history.batchId })
+          }
+        }
+        try {
+          const result = await deps.audit.reviewAuditExtractions({ auditMode, productName, customerName, salesChannel, extractions })
+          if (result.overallStatus !== 'passed' && result.overallStatus !== 'needs_review' && result.overallStatus !== 'blocked') throw new Error('audit_result_parse_error')
+          await deps.history.completeTask(history.batchId, result, result.overallStatus)
+          return reply.code(200).send({ success: true, historyId: history.id, batchId: history.batchId, data: result })
+        } catch (error) {
+          await deps.history.failTask(history.batchId, error instanceof Error ? error.message : 'audit_result_parse_error')
+          return reply.code(502).send({ success: false, error: 'Audit review failed', batchId: history.batchId })
+        }
+      } catch (error) {
+        try { await deps.history.failTask(history.batchId, 'internal_error') } catch { /* Preserve the safe HTTP response. */ }
+        return reply.code(500).send({ success: false, error: 'Audit task processing failed', batchId: history.batchId })
+      }
+    }
     const imageBase64 = typeof input.imageBase64 === 'string' ? input.imageBase64.trim() : ''
     const mimeType = typeof input.mimeType === 'string' ? input.mimeType.trim().toLowerCase() : ''
     const validBase64 = imageBase64.length > 0 && imageBase64.length <= MAX_IMAGE_BASE64_LENGTH &&
@@ -140,13 +228,17 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
     if (!validBase64 || !validMimeType) {
       return reply.code(400).send({ success: false, error: 'Invalid audit input' })
     }
+    const detectedMimeType = detectedImageMimeType(imageBase64)
+    if (!detectedMimeType) {
+      return reply.code(400).send({ success: false, error: 'Invalid audit input' })
+    }
 
     const originalFilename = typeof input.originalFilename === 'string' && input.originalFilename.trim()
       ? input.originalFilename.trim().slice(0, 255)
       : '未命名文件'
     const auditInput: ServerAuditInput = {
       imageBase64,
-      mimeType,
+      mimeType: detectedMimeType,
       ...(typeof input.originalFilename === 'string' && input.originalFilename.trim() ? { originalFilename } : {}),
     }
     const result = deps.audit
@@ -157,7 +249,7 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
       try {
         const history = await deps.history.record({
           originalFilename,
-          mediaType: mimeType,
+          mediaType: detectedMimeType,
           fileSize: Math.floor((imageBase64.length * 3) / 4) - (imageBase64.endsWith('==') ? 2 : imageBase64.endsWith('=') ? 1 : 0),
           response: result,
         })
@@ -168,6 +260,27 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
     }
 
     return reply.code(result.success ? 200 : 502).send(result)
+  })
+
+  app.get('/api/audit-tasks', async (request, reply) => {
+    if (!deps.history?.listTasks) return reply.code(503).send({ success: false, error: 'Audit task history unavailable' })
+    const query = request.query as Record<string, unknown>
+    const page = Number(query.page ?? '1'); const pageSize = Number(query.pageSize ?? '20')
+    if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) return reply.code(400).send({ success: false, error: 'Invalid pagination' })
+    const search = typeof query.search === 'string' ? query.search.trim() : undefined
+    if (search && search.length > 100) return reply.code(400).send({ success: false, error: 'Invalid history filters' })
+    const status = (typeof query.status === 'string' ? query.status : 'all') as AuditTaskHistoryStatusFilter
+    if (!['all', 'pending', 'processing', 'completed', 'failed'].includes(status)) return reply.code(400).send({ success: false, error: 'Invalid history filters' })
+    const taskOptions: AuditTaskHistoryListOptions = { page, pageSize, ...(search ? { search } : {}), status }
+    return reply.code(200).send({ success: true, data: await deps.history.listTasks(taskOptions) })
+  })
+
+  app.get('/api/audit-tasks/:id', async (request, reply) => {
+    if (!deps.history?.getTask) return reply.code(503).send({ success: false, error: 'Audit task history unavailable' })
+    const { id } = request.params as { id?: string }
+    if (!id || id.length > 100) return reply.code(400).send({ success: false, error: 'Invalid audit task id' })
+    const task = await deps.history.getTask(id)
+    return task ? reply.code(200).send({ success: true, data: task }) : reply.code(404).send({ success: false, error: 'Audit task not found' })
   })
 
   app.get('/api/audits', async (request, reply) => {

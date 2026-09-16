@@ -2,18 +2,19 @@ import { useState, useEffect } from 'react'
 import Settings from './Settings'
 import './App.css'
 import { createLegacyAuditGateway } from './auditGateway'
-import { createServerAuditGateway, fetchServerHistory, fetchServerHistoryItem, saveServerAuditFeedback, type ServerHistoryItem } from './serverAuditGateway'
+import { createServerAuditGateway, fetchServerTaskHistory, fetchServerTaskHistoryItem, type ServerTaskHistoryDetail, type ServerTaskHistoryItem } from './serverAuditGateway'
 import { fileHasPdfHeader, shouldConvertToPng } from './pdfFileDetection'
 import { convertPdfFirstPageToPng } from './pdfToPng'
 import { parseAuditResult, type AuditResult } from './auditResult'
 import { DEFAULT_API_CONFIG, normalizeApiConfig, type APIConfig } from './apiConfig'
 import { AppShell, type AppPage } from './components/app-shell'
 import { AuditWorkbench, type AuditFileItem } from './components/audit/audit-workbench'
-import { HistoryPage } from './components/history/history-page'
+import { TaskAuditWorkbench } from './components/audit/task-audit-workbench'
+import { TaskHistoryPage } from './components/history/task-history-page'
+import { TaskHistoryDetail } from './components/history/task-history-detail'
 import { RulesPage } from './components/rules/rules-page'
 import { friendlyUiError } from './uiError'
 import { validateAiConfig } from './aiConfigValidation'
-import { downloadAuditExport, type AuditFeedbackInput } from './auditFeedback'
 
 interface ImageFile extends AuditFileItem { result?: AuditResult }
 
@@ -26,18 +27,22 @@ function App() {
   const [isAuditing, setIsAuditing] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [apiConfig, setApiConfig] = useState<APIConfig>(DEFAULT_API_CONFIG)
-  const [history, setHistory] = useState<ServerHistoryItem[]>([])
-  const [historyDetail, setHistoryDetail] = useState<ServerHistoryItem | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
   const [historySearch, setHistorySearch] = useState('')
-  const [historyStatus, setHistoryStatus] = useState<'all' | 'completed' | 'failed'>('all')
-  const exportHistory = () => {
-    if (history.length === 0) return
-    const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`
-    const rows = [['文件名', '状态', '类型', '大小（字节）', '审核时间'], ...history.map(item => [item.originalFilename, item.status === 'completed' ? '已完成' : '失败', item.mediaType, item.fileSize, new Date(item.createdAt).toLocaleString()])]
-    const blob = new Blob(['\uFEFF' + rows.map(row => row.map(escape).join(',')).join('\n')], { type: 'text/csv;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a'); link.href = url; link.download = `packcheck-history-${new Date().toISOString().slice(0, 10)}.csv`; link.click(); URL.revokeObjectURL(url)
+  const [taskHistory, setTaskHistory] = useState<ServerTaskHistoryItem[]>([])
+  const [taskHistoryStatus, setTaskHistoryStatus] = useState<'all' | 'pending' | 'processing' | 'completed' | 'failed'>('all')
+  const [taskHistoryLoading, setTaskHistoryLoading] = useState(false)
+  const [taskHistoryDetail, setTaskHistoryDetail] = useState<ServerTaskHistoryDetail | null>(null)
+  const [taskHistoryDetailError, setTaskHistoryDetailError] = useState<string | null>(null)
+  const [taskHistoryDetailLoading, setTaskHistoryDetailLoading] = useState(false)
+
+  const refreshTaskHistory = () => {
+    setHistoryError(null)
+    setTaskHistoryLoading(true)
+    fetchServerTaskHistory(undefined, 1, 20, { search: historySearch, ...(taskHistoryStatus === 'all' ? {} : { status: taskHistoryStatus }) })
+      .then(result => setTaskHistory(result.items))
+      .catch(error => setHistoryError(friendlyUiError(error, '任务历史加载失败')))
+      .finally(() => setTaskHistoryLoading(false))
   }
 
   useEffect(() => {
@@ -57,11 +62,9 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (!isServerAuditMode) return
-    fetchServerHistory(undefined, 1, 20, { search: historySearch, status: historyStatus === 'all' ? undefined : historyStatus })
-      .then(result => setHistory(result.items))
-      .catch(error => setHistoryError(friendlyUiError(error, '历史记录加载失败')))
-  }, [historySearch, historyStatus])
+    if (!isServerAuditMode || activePage !== 'history') return
+    refreshTaskHistory()
+  }, [activePage, historySearch, taskHistoryStatus])
 
   const handleSaveConfig = (config: APIConfig) => {
     if (isServerAuditMode) return
@@ -122,13 +125,6 @@ function App() {
 
   }
 
-  const refreshHistory = () => {
-    setHistoryError(null)
-    fetchServerHistory(undefined, 1, 20, { search: historySearch, status: historyStatus === 'all' ? undefined : historyStatus })
-      .then(result => setHistory(result.items))
-      .catch(error => setHistoryError(friendlyUiError(error, '历史记录加载失败')))
-  }
-
   useEffect(() => {
     document.getElementById('page-heading')?.focus()
   }, [activePage])
@@ -179,9 +175,6 @@ function App() {
               ? { ...img, status: 'completed' as const, result, auditId: response.historyId, auditTime: new Date().toISOString(), feedback: null }
               : img
           ))
-          if (isServerAuditMode) {
-            fetchServerHistory().then(result => setHistory(result.items)).catch(() => undefined)
-          }
         } else {
           setImages(prev => prev.map(img =>
             img.id === image.id
@@ -205,24 +198,9 @@ function App() {
 
   const clearImages = () => { images.forEach(image => URL.revokeObjectURL(image.preview)); setImages([]); setSelectedImageId(null) }
 
-  const handleSaveFeedback = async (auditId: string, input: AuditFeedbackInput) => {
-    const feedback = await saveServerAuditFeedback(auditId, input)
-    setImages(prev => prev.map(item => item.auditId === auditId ? { ...item, feedback } : item))
-    setHistoryDetail(prev => prev?.id === auditId ? { ...prev, feedback } : prev)
-  }
-
-  const exportQueueItem = (item: AuditFileItem) => {
-    if (!item.result || !item.auditTime) return
-    downloadAuditExport({ filename: item.file.name, auditTime: item.auditTime, aiResult: item.result, feedback: item.feedback ?? null })
-  }
-
-  const exportHistoryItem = (item: ServerHistoryItem) => {
-    downloadAuditExport({ filename: item.originalFilename, auditTime: item.createdAt, aiResult: parseAuditResult(item.result), feedback: item.feedback ?? null })
-  }
-
   return <AppShell activePage={activePage} onPageChange={setActivePage} serverMode={isServerAuditMode} onOpenSettings={() => setShowSettings(true)}>
-    {activePage === 'audit' && <AuditWorkbench images={images} selectedId={selectedImageId} isAuditing={isAuditing} onSelectFiles={files => void handleFiles(files)} onSelect={setSelectedImageId} onAudit={() => void handleAudit()} onClear={clearImages} onSaveFeedback={isServerAuditMode ? handleSaveFeedback : undefined} onExport={isServerAuditMode ? exportQueueItem : undefined} />}
-    {activePage === 'history' && isServerAuditMode && <HistoryPage items={history} detail={historyDetail} error={historyError} search={historySearch} status={historyStatus} onSearchChange={setHistorySearch} onStatusChange={setHistoryStatus} onRefresh={refreshHistory} onExport={exportHistory} onView={id => void fetchServerHistoryItem(id).then(setHistoryDetail).catch(error => setHistoryError(friendlyUiError(error, '历史记录加载失败')))} onCloseDetail={() => setHistoryDetail(null)} onSaveFeedback={handleSaveFeedback} onExportItem={exportHistoryItem} />}
+    {activePage === 'audit' && (isServerAuditMode ? <TaskAuditWorkbench /> : <AuditWorkbench images={images} selectedId={selectedImageId} isAuditing={isAuditing} onSelectFiles={files => void handleFiles(files)} onSelect={setSelectedImageId} onAudit={() => void handleAudit()} onClear={clearImages} onSaveFeedback={undefined} onExport={undefined} />)}
+    {activePage === 'history' && isServerAuditMode && <><TaskHistoryPage items={taskHistory} error={historyError} search={historySearch} status={taskHistoryStatus} loading={taskHistoryLoading} onSearchChange={setHistorySearch} onStatusChange={setTaskHistoryStatus} onRefresh={refreshTaskHistory} onView={batchId => { setTaskHistoryDetail(null); setTaskHistoryDetailError(null); setTaskHistoryDetailLoading(true); fetchServerTaskHistoryItem(batchId).then(setTaskHistoryDetail).catch(error => setTaskHistoryDetailError(friendlyUiError(error, '任务详情加载失败'))).finally(() => setTaskHistoryDetailLoading(false)) }} /><TaskHistoryDetail item={taskHistoryDetail} loading={taskHistoryDetailLoading} error={taskHistoryDetailError} onOpenChange={open => { if (!open) { setTaskHistoryDetail(null); setTaskHistoryDetailError(null) } }} /></>}
     {activePage === 'rules' && <RulesPage serverMode={isServerAuditMode} currentConfig={apiConfig} onSave={handleSaveConfig} />}
     {showSettings && !isServerAuditMode && <Settings currentConfig={apiConfig} onSave={handleSaveConfig} onClose={() => setShowSettings(false)} />}
   </AppShell>

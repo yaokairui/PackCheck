@@ -11,11 +11,49 @@ export interface Suggestion {
   suggestion: string
 }
 
+export type AuditOverallStatus = 'passed' | 'needs_review' | 'blocked'
+export type AuditSeverity = 'blocking' | 'review' | 'suggestion'
+export type VerificationStatus = 'confirmed' | 'needs_review'
+
+export interface AuditCheckResult {
+  category?: 'field_mismatch' | 'compliance_risk' | 'missing_information' | 'unreadable' | 'wording_suggestion'
+  field?: string
+  expected?: string
+  actual?: string
+  source?: string
+  location?: string
+  severity: AuditSeverity
+  verificationStatus: VerificationStatus
+  issue: string
+  suggestion?: string
+  unreadable?: boolean
+}
+
+export interface StructuredAuditStatusInput {
+  overallStatus?: AuditOverallStatus
+  coreChecksComplete?: boolean
+  checks?: Array<Partial<AuditCheckResult>>
+}
+
+export function calculateOverallStatus(input: StructuredAuditStatusInput): AuditOverallStatus {
+  const checks = input.checks ?? []
+  if (checks.some(check => check.severity === 'blocking')) return 'blocked'
+  if (input.coreChecksComplete !== true) return 'needs_review'
+  if (checks.some(check => check.severity === 'review' || check.verificationStatus === 'needs_review' || check.unreadable)) {
+    return 'needs_review'
+  }
+  return 'passed'
+}
+
 export interface AuditResult {
   violations: Violation[]
   suggestions: Suggestion[]
   correctedText?: string
   fallbackText?: string
+  overallStatus?: AuditOverallStatus
+  checks?: AuditCheckResult[]
+  coreChecksComplete?: boolean
+  summary?: string
 }
 
 function cleanJsonText(value: string): string {
@@ -95,6 +133,18 @@ export function parseAuditResult(input: unknown): AuditResult {
     return parseAuditResult(data.rawResponse)
   }
 
+  const checks = Array.isArray(data.checks)
+    ? data.checks.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+      .map((item): AuditCheckResult => ({
+        category: asText(item.category) as AuditCheckResult['category'],
+        field: asText(item.field), expected: asText(item.expected), actual: asText(item.actual),
+        source: asText(item.source), location: asText(item.location),
+        severity: (item.severity === 'blocking' || item.severity === 'review' || item.severity === 'suggestion' ? item.severity : 'review') as AuditSeverity,
+        verificationStatus: (item.verificationStatus === 'confirmed' ? 'confirmed' : 'needs_review') as VerificationStatus,
+        issue: asText(item.issue) ?? '请检查该项', suggestion: asText(item.suggestion),
+        unreadable: item.unreadable === true || item.severity === undefined || item.verificationStatus === undefined,
+      }))
+    : undefined
   const violations = Array.isArray(data.violations)
     ? data.violations.map(normalizeViolation).filter((item): item is Violation => Boolean(item))
     : []
@@ -108,5 +158,8 @@ export function parseAuditResult(input: unknown): AuditResult {
       : asText(data.rawResponse)
   )
 
-  return { violations, suggestions, correctedText, fallbackText }
+  const coreChecksComplete = data.coreChecksComplete === true
+  const overallStatus = checks ? calculateOverallStatus({ overallStatus: data.overallStatus as AuditOverallStatus, coreChecksComplete, checks }) : undefined
+  const summary = asText(data.summary)
+  return { violations, suggestions, correctedText, fallbackText, ...(summary ? { summary } : {}), ...(checks ? { checks, coreChecksComplete, overallStatus } : {}) }
 }
