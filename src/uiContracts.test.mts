@@ -1,4 +1,4 @@
-import { match, strictEqual } from 'node:assert/strict'
+import { doesNotMatch, match, strictEqual } from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 
@@ -35,12 +35,14 @@ test('audit workbench keeps upload, queue states, and result actions understanda
   strictEqual(result.includes('JSON.stringify'), false)
 })
 
-test('server audit results expose feedback and single-record JSON export without changing legacy settings', async () => {
+test('legacy feedback and export remain available without coupling them to the server task history path', async () => {
   const app = await source('./App.tsx')
   const result = await source('./components/audit/AuditResultView.tsx')
   const feedback = await source('./components/audit/AuditFeedbackCard.tsx')
+  const gateway = await source('./serverAuditGateway.ts')
   match(app, /isServerAuditMode/)
-  match(app, /saveServerAuditFeedback/)
+  doesNotMatch(app, /saveServerAuditFeedback/)
+  match(gateway, /saveServerAuditFeedback/)
   match(result, /AuditFeedbackCard/)
   match(result, /导出 JSON/)
   match(feedback, /AI 结果是否正确/)
@@ -58,6 +60,12 @@ test('history uses a semantic table and structured result rather than raw JSON',
   match(page, /审核时间/)
   match(detail, /AuditResultView/)
   strictEqual(detail.includes('JSON.stringify'), false)
+})
+
+test('task history refresh clears a stale error before requesting fresh items', async () => {
+  const app = await source('./App.tsx')
+  match(app, /const refreshTaskHistory = \(\) => \{\s*setHistoryError\(null\)\s*setTaskHistoryLoading\(true\)/)
+  match(app, /onRefresh=\{refreshTaskHistory\}/)
 })
 
 test('rule library is compact by default and edits through a labelled dialog', async () => {

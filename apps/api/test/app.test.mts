@@ -11,6 +11,67 @@ const successfulAudit = {
   },
 }
 
+const taskFile = (name = 'reference.png') => ({ imageBase64: 'iVBORw0KGgo=', mimeType: 'image/png', originalFilename: name })
+
+test('validates task mode and file roles before creating a task', async () => {
+  const recorded: unknown[] = []
+  const events: string[] = []
+  const app = await createApp({
+    checkDatabase: async () => true,
+    audit: { audit: async () => successfulAudit, extractAuditImage: async input => { events.push(`extract:${input.originalFilename}`); return { source: input.originalFilename, role: input.role, fields: { productName: { status: 'found', value: 'x' }, specification: { status: 'not_found' }, shelfLife: { status: 'not_found' }, batchCode: { status: 'not_found' }, barcodeText: { status: 'not_found' } }, fullText: 'x', unreadableAreas: [] } }, reviewAuditExtractions: async () => ({ violations: [], suggestions: [], overallStatus: 'passed', coreChecksComplete: true, checks: [], summary: 'ok' }) },
+    history: {
+      record: async () => ({ id: 'legacy', batchId: 'legacy-batch' }),
+      recordTask: async input => { recorded.push(input); return { id: 'batch-1', batchId: 'batch-1', items: input.files.map((file, inputIndex) => ({ id: `item-${inputIndex}`, inputRole: file.inputRole, inputIndex })) } },
+      markTaskProcessing: async () => { events.push('processing') }, markItemProcessing: async id => { events.push(`item:${id}`) }, saveItemExtraction: async id => { events.push(`save:${id}`) }, completeTask: async (_id, _result, status) => { events.push(`complete:${status}`) }, failTask: async () => {}, failTaskAndRemainingItems: async () => {},
+      list: async options => ({ items: [], total: 0, ...options }), get: async () => null,
+    },
+  })
+  try {
+    const missingReference = await app.inject({ method: 'POST', url: '/api/audits', payload: { auditMode: 'comparison', salesChannel: 'online', referenceFiles: [], packageFiles: [taskFile('front.png')] } })
+    const accepted = await app.inject({ method: 'POST', url: '/api/audits', payload: { auditMode: 'document', salesChannel: 'unspecified', referenceFiles: [taskFile()], packageFiles: [] } })
+    strictEqual(missingReference.statusCode, 400)
+    strictEqual(accepted.statusCode, 200)
+    strictEqual(accepted.json().batchId, 'batch-1')
+    strictEqual((recorded[0] as { files: unknown[] }).files.length, 1)
+    strictEqual(events.at(-1), 'complete:passed')
+  } finally { await app.close() }
+})
+
+test('rejects an invalid second task file instead of partially accepting the request', async () => {
+  let recorded = false
+  const app = await createApp({ checkDatabase: async () => true, history: { record: async () => ({ id: 'x', batchId: 'x' }), recordTask: async () => { recorded = true; return { id: 'x', batchId: 'x', items: [] } }, list: async options => ({ items: [], total: 0, ...options }), get: async () => null } })
+  try {
+    const response = await app.inject({ method: 'POST', url: '/api/audits', payload: { auditMode: 'comparison', salesChannel: 'online', referenceFiles: [taskFile()], packageFiles: [{ ...taskFile('back.png'), imageBase64: 'aGVsbG8=' }] } })
+    strictEqual(response.statusCode, 400)
+    strictEqual(recorded, false)
+  } finally { await app.close() }
+})
+
+test('task orchestration finalizes Stage A and Stage B failures without continuing', async () => {
+  const calls: string[] = []
+  const history = { record: async () => ({ id: 'legacy', batchId: 'legacy' }), recordTask: async () => ({ id: 'batch', batchId: 'batch', items: [{ id: 'item-0', inputRole: 'reference' as const, inputIndex: 0 }, { id: 'item-1', inputRole: 'package' as const, inputIndex: 1 }] }), list: async () => ({ items: [], total: 0, page: 1, pageSize: 20 }), get: async () => null, markTaskProcessing: async () => { calls.push('processing') }, markItemProcessing: async (id: string) => { calls.push(`item:${id}`) }, saveItemExtraction: async (id: string) => { calls.push(`save:${id}`) }, completeTask: async () => { calls.push('complete') }, failTask: async (_id: string, error: string) => { calls.push(`fail:${error}`) }, failTaskAndRemainingItems: async (_id: string, item: string, error: string) => { calls.push(`abort:${item}:${error}`) } }
+  const extraction = { source: 'x.png', role: 'reference' as const, fields: { productName: { status: 'found' as const, value: 'x' }, specification: { status: 'not_found' as const }, shelfLife: { status: 'not_found' as const }, batchCode: { status: 'not_found' as const }, barcodeText: { status: 'not_found' as const } }, fullText: 'x', unreadableAreas: [] }
+  const app = await createApp({ checkDatabase: async () => true, history, audit: { audit: async () => successfulAudit, extractAuditImage: async input => { if (input.role === 'package') throw new Error('request_error'); return extraction }, reviewAuditExtractions: async () => { calls.push('review'); throw new Error('audit_result_parse_error') } } })
+  try { const response = await app.inject({ method: 'POST', url: '/api/audits', payload: { auditMode: 'comparison', salesChannel: 'online', referenceFiles: [taskFile('front.png')], packageFiles: [taskFile('front.png')] } }); strictEqual(response.statusCode, 502); strictEqual(calls.includes('save:item-0'), true); strictEqual(calls.includes('abort:item-1:request_error'), true); strictEqual(calls.includes('review'), false); strictEqual(calls.includes('complete'), false) } finally { await app.close() }
+})
+
+test('task orchestration fails the batch when Stage B fails after all extractions', async () => {
+  const calls: string[] = []; const extraction = { source: 'x', role: 'reference' as const, fields: { productName: { status: 'found' as const, value: 'x' }, specification: { status: 'not_found' as const }, shelfLife: { status: 'not_found' as const }, batchCode: { status: 'not_found' as const }, barcodeText: { status: 'not_found' as const } }, fullText: 'x', unreadableAreas: [] }
+  const history = { record: async () => ({ id: 'x', batchId: 'x' }), recordTask: async () => ({ id: 'batch', batchId: 'batch', items: [0, 1, 2].map(inputIndex => ({ id: `item-${inputIndex}`, inputRole: inputIndex ? 'package' as const : 'reference' as const, inputIndex })) }), list: async () => ({ items: [], total: 0, page: 1, pageSize: 20 }), get: async () => null, markTaskProcessing: async () => {}, markItemProcessing: async () => {}, saveItemExtraction: async (id: string) => { calls.push(`save:${id}`) }, completeTask: async () => { calls.push('complete') }, failTask: async (_id: string, error: string) => { calls.push(`fail:${error}`) }, failTaskAndRemainingItems: async () => { calls.push('abort') } }
+  const app = await createApp({ checkDatabase: async () => true, history, audit: { audit: async () => successfulAudit, extractAuditImage: async () => extraction, reviewAuditExtractions: async () => { throw new Error('audit_result_parse_error') } } })
+  try { const response = await app.inject({ method: 'POST', url: '/api/audits', payload: { auditMode: 'comparison', salesChannel: 'online', referenceFiles: [taskFile('front.png')], packageFiles: [taskFile('front.png'), taskFile('front.png')] } }); strictEqual(response.statusCode, 502); strictEqual(calls.filter(value => value.startsWith('save:')).length, 3); strictEqual(calls.includes('fail:audit_result_parse_error'), true); strictEqual(calls.includes('abort'), false); strictEqual(calls.includes('complete'), false) } finally { await app.close() }
+})
+
+test('task orchestration uses inputIndex for same-name files and completes business statuses', async () => {
+  for (const status of ['blocked', 'needs_review'] as const) {
+    const inputs: string[] = []; const calls: string[] = []
+    const extraction = { source: 'front.png', role: 'reference' as const, fields: { productName: { status: 'found' as const, value: 'x' }, specification: { status: 'not_found' as const }, shelfLife: { status: 'not_found' as const }, batchCode: { status: 'not_found' as const }, barcodeText: { status: 'not_found' as const } }, fullText: 'x', unreadableAreas: [] }
+    const history = { record: async () => ({ id: 'x', batchId: 'x' }), recordTask: async () => ({ id: 'batch', batchId: 'batch', items: [0, 1, 2].map(inputIndex => ({ id: `item-${inputIndex}`, inputRole: inputIndex ? 'package' as const : 'reference' as const, inputIndex })) }), list: async () => ({ items: [], total: 0, page: 1, pageSize: 20 }), get: async () => null, markTaskProcessing: async () => {}, markItemProcessing: async () => {}, saveItemExtraction: async () => {}, completeTask: async (_id: string, _result: unknown, review: string) => { calls.push(`complete:${review}`) }, failTask: async () => { calls.push('fail') }, failTaskAndRemainingItems: async () => { calls.push('abort') } }
+    const app = await createApp({ checkDatabase: async () => true, history, audit: { audit: async () => successfulAudit, extractAuditImage: async input => { inputs.push(input.imageBase64); return { ...extraction, role: input.role } }, reviewAuditExtractions: async () => ({ violations: [], suggestions: [], overallStatus: status, coreChecksComplete: true, checks: [], summary: 'ok' }) } })
+    try { const variants = ['iVBORw0KGgo=', 'iVBORw0KGgox', 'iVBORw0KGgoy']; const response = await app.inject({ method: 'POST', url: '/api/audits', payload: { auditMode: 'comparison', salesChannel: 'online', referenceFiles: [{ ...taskFile('front.png'), imageBase64: variants[0] }], packageFiles: [{ ...taskFile('front.png'), imageBase64: variants[1] }, { ...taskFile('front.png'), imageBase64: variants[2] }] } }); strictEqual(response.statusCode, 200); deepStrictEqual(inputs, variants); strictEqual(calls.includes(`complete:${status}`), true); strictEqual(calls.includes('fail'), false); strictEqual(calls.includes('abort'), false) } finally { await app.close() }
+  }
+})
+
 test('reports database health through the HTTP route', async () => {
   const app = await createApp({ checkDatabase: async () => true })
 

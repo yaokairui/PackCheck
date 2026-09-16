@@ -1,8 +1,48 @@
 import { deepStrictEqual, strictEqual } from 'node:assert'
 import { describe, it } from 'node:test'
-import { parseAuditResult } from './auditResult.ts'
+import { calculateOverallStatus, parseAuditResult } from './auditResult.ts'
+
+describe('calculateOverallStatus', () => {
+  it('passes only when core checks are explicitly complete', () => {
+    strictEqual(calculateOverallStatus({ coreChecksComplete: true, checks: [] }), 'passed')
+    strictEqual(calculateOverallStatus({ checks: [] }), 'needs_review')
+  })
+
+  it('prioritizes blocking over incomplete coverage', () => {
+    strictEqual(calculateOverallStatus({ coreChecksComplete: false, checks: [{ severity: 'blocking', verificationStatus: 'confirmed' }] }), 'blocked')
+  })
+
+  it('requires review for review checks and uncertain verification', () => {
+    strictEqual(calculateOverallStatus({ coreChecksComplete: true, checks: [{ severity: 'review', verificationStatus: 'confirmed' }] }), 'needs_review')
+    strictEqual(calculateOverallStatus({ coreChecksComplete: true, checks: [{ severity: 'suggestion', verificationStatus: 'needs_review' }] }), 'needs_review')
+    strictEqual(calculateOverallStatus({ coreChecksComplete: true, checks: [{ severity: 'suggestion', verificationStatus: 'confirmed', unreadable: true }] }), 'needs_review')
+  })
+
+  it('blocks when a check is blocking even if the model says passed', () => {
+    strictEqual(calculateOverallStatus({
+      overallStatus: 'passed',
+      checks: [{ severity: 'blocking', verificationStatus: 'confirmed' }],
+    }), 'blocked')
+  })
+
+  it('requires review for unreadable or uncertain checks', () => {
+    strictEqual(calculateOverallStatus({
+      overallStatus: 'passed',
+      checks: [{ severity: 'suggestion', verificationStatus: 'needs_review', unreadable: true }],
+    }), 'needs_review')
+  })
+
+  it('fails closed when structured check fields are missing or invalid', () => {
+    const result = parseAuditResult({ coreChecksComplete: true, checks: [{ issue: 'incomplete' }] })
+    strictEqual(result.overallStatus, 'needs_review')
+  })
+})
 
 describe('parseAuditResult', () => {
+  it('preserves structured task checks and summary', () => {
+    const result = parseAuditResult({ summary: '名称不一致', overallStatus: 'passed', coreChecksComplete: true, checks: [{ category: 'field_mismatch', severity: 'blocking', verificationStatus: 'confirmed', field: 'productName', expected: '医用冷敷贴', actual: '医用冷敷帖', source: 'front.png', location: '正面', issue: '名称不同', suggestion: '统一名称' }, { category: 'unreadable', severity: 'review', verificationStatus: 'needs_review', issue: '反光', unreadable: true }, { category: 'wording_suggestion', severity: 'suggestion', verificationStatus: 'confirmed', issue: '文案', suggestion: '调整' }] })
+    strictEqual(result.summary, '名称不一致'); strictEqual(result.overallStatus, 'blocked'); strictEqual(result.checks?.[0]?.expected, '医用冷敷贴'); strictEqual(result.checks?.[0]?.actual, '医用冷敷帖'); strictEqual(result.checks?.[0]?.source, 'front.png'); strictEqual(result.checks?.[0]?.location, '正面'); strictEqual(result.checks?.[1]?.severity, 'review'); strictEqual(result.checks?.[2]?.category, 'wording_suggestion')
+  })
   it('normalizes valid audit JSON wrapped in a Markdown code block', () => {
     const result = parseAuditResult(`\`\`\`json
 {

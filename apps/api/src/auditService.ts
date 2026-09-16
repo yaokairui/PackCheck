@@ -1,12 +1,15 @@
 import { buildAuditPrompt, DEFAULT_RULES, type AuditRule } from '../../../src/auditRules.ts'
-import { parseAuditResult } from '../../../src/auditResult.ts'
 import { normalizeProviderImage } from './imageNormalization.ts'
+import { parseAuditExtraction, type AuditExtraction } from './auditExtraction.ts'
+import type { AuditMode, SalesChannel } from '../../../src/auditContract.ts'
+import { calculateOverallStatus, parseAuditResult, type AuditResult, type AuditCheckResult } from '../../../src/auditResult.ts'
 
 export interface AiConfig {
   baseUrl: string
   model: string
   apiKey: string
   customInstructions: string
+  thinkingMode?: 'disabled' | 'enabled'
 }
 
 export interface ServerAuditInput {
@@ -20,6 +23,14 @@ export interface ServerAuditResponse {
   data?: unknown
   error?: string
 }
+
+export interface AuditExtractionInput {
+  imageBase64: string
+  mimeType: string
+  originalFilename: string
+  role: 'reference' | 'package'
+}
+export interface AuditReviewInput { auditMode: AuditMode; productName?: string; customerName?: string; salesChannel: SalesChannel; extractions: AuditExtraction[] }
 
 export interface AiConnectionTestResponse {
   success: boolean
@@ -36,6 +47,47 @@ const DIAGNOSTIC_PREVIEW_LIMIT = 500
 export const MAX_PROVIDER_IMAGE_BYTES = 30 * 1024 * 1024
 export const CONNECTION_TEST_TIMEOUT_MS = 30_000
 export const AUDIT_REQUEST_TIMEOUT_MS = 120_000
+export const EXTRACTION_REQUEST_TIMEOUT_MS = 60_000
+export const REVIEW_REQUEST_TIMEOUT_MS = 60_000
+
+const EXTRACTION_PROMPT = `你是包装图片文字结构化识别器。只提取图片中实际可见的信息。不得审核是否合规、提出修改意见、根据常识补全文字、自动修正错别字或猜测无法看清的内容。
+
+只输出一个 JSON object，不输出 Markdown、解释或额外文字。必须严格使用以下完整模板：
+{
+  "fields": {
+    "productName": { "status": "found", "value": "图片中可靠读取的示例" },
+    "specification": { "status": "not_found" },
+    "shelfLife": { "status": "unreadable" },
+    "batchCode": { "status": "not_found" },
+    "barcodeText": { "status": "not_found" }
+  },
+  "fullText": "图片中可可靠读取的全部文字",
+  "unreadableAreas": []
+}
+
+每个 field 的值必须是 object，绝不能直接写字符串、null 或状态词。每个字段 status 只能是 found、not_found、unreadable。found 必须带非空 value；not_found 和 unreadable 不得带 value。not_found 表示图片中没有看到，unreadable 表示疑似存在但无法可靠读取。`
+
+function reviewPrompt(input: AuditReviewInput, rules: AuditRule[]): string {
+  return `你是包装审核器。只输出一个 JSON object，不输出 Markdown、解释性前后缀、推理或 correctedText。必须包含 boolean 类型的 coreChecksComplete 和 array 类型的 checks；summary 可选，但存在时必须是 string。checks 中每项必须符合审核项结构，包含 category、severity、verificationStatus，并按需提供 field、issue、suggestion、expected、actual、source、location。不要自行输出 overallStatus，最终状态由服务端计算。审核模式：${input.auditMode}；产品：${input.productName ?? ''}；客户：${input.customerName ?? ''}；销售渠道：${input.salesChannel}。reference 是审核依据，package 是最终包装。比较核心字段和完整文案，明确差异使用 field_mismatch、expected、actual、severity=blocking、verificationStatus=confirmed。仅 document 模式不要制造 expected/actual。启用规则：${JSON.stringify(rules)}。输入识别结果：${JSON.stringify(input.extractions)}。`
+}
+
+function parseStrictReview(raw: string): AuditResult {
+  let value: unknown
+  try { value = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim()) } catch { throw new Error('audit_result_parse_error') }
+  if (!value || typeof value !== 'object') throw new Error('audit_result_parse_error')
+  const data = value as Record<string, unknown>
+  if (!Array.isArray(data.checks) || typeof data.coreChecksComplete !== 'boolean' || (data.summary !== undefined && typeof data.summary !== 'string')) throw new Error('audit_result_parse_error')
+  return parseAuditResult(raw)
+}
+
+function unreadableChecks(extractions: AuditExtraction[]): AuditCheckResult[] {
+  const checks: AuditCheckResult[] = []
+  for (const extraction of extractions) {
+    for (const [field, value] of Object.entries(extraction.fields)) if (value.status === 'unreadable') checks.push({ category: 'unreadable', field, source: extraction.source, severity: 'review', verificationStatus: 'needs_review', issue: '该字段无法可靠读取，需要人工确认', unreadable: true })
+    for (const area of extraction.unreadableAreas) checks.push({ category: 'unreadable', source: extraction.source, location: area.location, severity: 'review', verificationStatus: 'needs_review', issue: area.reason, unreadable: true })
+  }
+  return checks
+}
 
 function estimateBase64Bytes(value: string): number {
   const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
@@ -118,6 +170,26 @@ function extractTextContent(content: unknown): string | undefined {
   return text || undefined
 }
 
+function extractionFieldTypes(text: string): Record<string, string> | undefined {
+  try {
+    const parsed = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim())
+    if (!parsed || typeof parsed !== 'object' || !('fields' in parsed) || !(parsed as { fields?: unknown }).fields || typeof (parsed as { fields?: unknown }).fields !== 'object') return undefined
+    const fields = (parsed as { fields: Record<string, unknown> }).fields
+    return Object.fromEntries(['productName', 'specification', 'shelfLife', 'batchCode', 'barcodeText'].map(name => {
+      const value = fields[name]
+      return [name, value === undefined ? 'missing' : value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value]
+    }))
+  } catch { return undefined }
+}
+
+function reviewJsonShape(text: string): Record<string, unknown> {
+  try {
+    const value = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim())
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return { topLevelType: Array.isArray(value) ? 'array' : typeof value }
+    return { topLevelType: 'object', topLevelKeys: Object.keys(value as Record<string, unknown>).sort() }
+  } catch { return { topLevelType: 'invalid_json' } }
+}
+
 function defaultDebugLogger(event: string, details: Record<string, unknown>): void {
   const isDevelopment = process.env.NODE_ENV === 'development' || process.env.npm_lifecycle_event === 'dev'
   if (isDevelopment) {
@@ -139,8 +211,130 @@ export function createOpenAiAuditService(
   debugLogger: AuditDebugLogger = defaultDebugLogger,
   auditTimeoutMs = AUDIT_REQUEST_TIMEOUT_MS,
   imageNormalizer: ImageNormalizer = normalizeProviderImage,
-): { audit(input: ServerAuditInput): Promise<ServerAuditResponse>; testConnection(): Promise<AiConnectionTestResponse> } {
+): { audit(input: ServerAuditInput): Promise<ServerAuditResponse>; extractAuditImage(input: AuditExtractionInput): Promise<AuditExtraction>; reviewAuditExtractions(input: AuditReviewInput): Promise<AuditResult>; testConnection(): Promise<AiConnectionTestResponse> } {
   return {
+    async reviewAuditExtractions(input) {
+      if (!config.apiKey || !config.baseUrl || !config.model) throw new Error('authentication_error')
+      const rules = (await rulesProvider()).filter(rule => rule.enabled)
+      const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), REVIEW_REQUEST_TIMEOUT_MS)
+      try {
+        const requestBody = { model: config.model, messages: [{ role: 'user', content: reviewPrompt(input, rules) }], temperature: 0, max_tokens: 2600, ...(config.thinkingMode ? { thinking: { type: config.thinkingMode } } : {}) }
+        const response = await fetchImpl(providerUrl(config.baseUrl), { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` }, body: JSON.stringify(requestBody), signal: controller.signal })
+        if (!response.ok) throw new Error(response.status === 408 || response.status === 429 || response.status === 504 ? 'timeout_error' : 'request_error')
+        let payload: { choices?: Array<{ message?: { content?: unknown; reasoning_content?: unknown }; finish_reason?: unknown }> }
+        try { payload = await response.json() } catch {
+          debugLogger('audit_review_provider_parse_failure', { status: response.status, model: config.model, phase: 'provider_response_json', ...(config.thinkingMode ? { thinkingMode: config.thinkingMode } : {}), providerRequestId: providerRequestId(response.headers) })
+          throw new Error('audit_result_parse_error')
+        }
+        const choice = payload.choices?.[0]
+        const content = choice?.message?.content
+        const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : undefined
+        const hasReasoningContent = Boolean(choice?.message?.reasoning_content)
+        if (finishReason === 'length') {
+          debugLogger('audit_review_provider_output_truncated', { status: response.status, model: config.model, finishReason, contentLength: textLength(content), hasReasoningContent, ...(config.thinkingMode ? { thinkingMode: config.thinkingMode } : {}), providerRequestId: providerRequestId(response.headers) })
+          throw new Error('provider_output_truncated')
+        }
+        const text = extractTextContent(content)
+        if (!text) {
+          debugLogger('audit_review_provider_empty_content', { status: response.status, model: config.model, finishReason, contentLength: textLength(content), hasReasoningContent, ...(config.thinkingMode ? { thinkingMode: config.thinkingMode } : {}), providerRequestId: providerRequestId(response.headers) })
+          throw new Error('empty_content')
+        }
+        let parsed: AuditResult
+        try { parsed = parseStrictReview(text) } catch (error) {
+          debugLogger('audit_review_parse_failure', { status: response.status, model: config.model, phase: 'audit_result_parse', finishReason, contentLength: textLength(content), hasReasoningContent, ...reviewJsonShape(text), ...(config.thinkingMode ? { thinkingMode: config.thinkingMode } : {}), providerRequestId: providerRequestId(response.headers) })
+          throw error
+        }
+        const additions = unreadableChecks(input.extractions).filter(extra => !parsed.checks?.some(existing => existing.category === extra.category && existing.source === extra.source && existing.field === extra.field && existing.location === extra.location))
+        const checks = [...(parsed.checks ?? []), ...additions]
+        const hasRequiredInputs = input.auditMode === 'document' ? input.extractions.some(item => item.role === 'reference') : input.extractions.some(item => item.role === 'reference') && input.extractions.some(item => item.role === 'package')
+        const coreChecksComplete = parsed.coreChecksComplete && hasRequiredInputs
+        return { ...parsed, checks, coreChecksComplete, overallStatus: calculateOverallStatus({ coreChecksComplete, checks }) }
+      } catch (error) { if (error instanceof DOMException && error.name === 'AbortError') throw new Error('timeout_error'); if (error instanceof Error) throw error; throw new Error('request_error') } finally { clearTimeout(timeout) }
+    },
+    async extractAuditImage(input) {
+      if (!config.apiKey || !config.baseUrl || !config.model) throw new Error('authentication_error')
+      if (estimateBase64Bytes(input.imageBase64) > MAX_PROVIDER_IMAGE_BYTES) throw new Error('image_payload_too_large')
+      let normalizedImage
+      try { normalizedImage = await imageNormalizer(input.imageBase64, input.mimeType) } catch { throw new Error('invalid_image_content') }
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), EXTRACTION_REQUEST_TIMEOUT_MS)
+      try {
+        const requestBody = {
+          model: config.model,
+          messages: [{ role: 'user' as const, content: [
+            { type: 'text' as const, text: EXTRACTION_PROMPT },
+            { type: 'image_url' as const, image_url: { url: `data:${normalizedImage.mimeType};base64,${normalizedImage.base64}` } },
+          ] }],
+          temperature: 0,
+          max_tokens: 4096,
+          ...(config.thinkingMode ? { thinking: { type: config.thinkingMode } } : {}),
+        }
+        const response = await fetchImpl(providerUrl(config.baseUrl), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
+          body: JSON.stringify(requestBody),
+          signal: controller.signal,
+        })
+        if (!response.ok) {
+          if (response.status === 401 || response.status === 403) throw new Error('authentication_error')
+          if (response.status === 408 || response.status === 429 || response.status === 504) throw new Error('timeout_error')
+          throw new Error('request_error')
+        }
+        let payload: { choices?: Array<{ message?: { content?: unknown; reasoning_content?: unknown }; finish_reason?: unknown }> }
+        try { payload = await response.json() } catch {
+          debugLogger('audit_extraction_provider_parse_failure', { status: response.status, model: config.model, category: 'parse_error', providerRequestId: providerRequestId(response.headers) })
+          throw new Error('parse_error')
+        }
+        const choice = payload.choices?.[0]
+        const content = choice?.message?.content
+        const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : undefined
+        const hasReasoningContent = Boolean(choice?.message?.reasoning_content)
+        if (finishReason === 'length') {
+          debugLogger('audit_extraction_provider_output_truncated', {
+            status: response.status,
+            model: config.model,
+            finishReason,
+            contentLength: textLength(content),
+            hasReasoningContent,
+            ...(config.thinkingMode ? { thinkingMode: config.thinkingMode } : {}),
+            providerRequestId: providerRequestId(response.headers),
+          })
+          throw new Error('provider_output_truncated')
+        }
+        const text = extractTextContent(content)
+        if (!text) {
+          debugLogger('audit_extraction_provider_empty_content', {
+            status: response.status,
+            model: config.model,
+            finishReason,
+            contentLength: textLength(content),
+            hasReasoningContent,
+            ...(config.thinkingMode ? { thinkingMode: config.thinkingMode } : {}),
+            providerRequestId: providerRequestId(response.headers),
+          })
+          throw new Error('parse_error')
+        }
+        try { return parseAuditExtraction(text, input.originalFilename, input.role) } catch (error) {
+          const fieldTypes = extractionFieldTypes(text)
+          debugLogger('audit_extraction_parse_failure', {
+            status: response.status,
+            model: config.model,
+            category: error instanceof Error ? error.message : 'parse_error',
+            finishReason,
+            contentLength: textLength(content),
+            hasReasoningContent,
+            ...(config.thinkingMode ? { thinkingMode: config.thinkingMode } : {}),
+            providerRequestId: providerRequestId(response.headers),
+            ...(fieldTypes ? { fieldTypes } : {}),
+          })
+          throw error
+        }
+      } catch (error) {
+        if (error instanceof Error && ['authentication_error', 'timeout_error', 'request_error', 'parse_error', 'provider_output_truncated', 'invalid_image_content', 'extraction_parse_error', 'extraction_shape_error', 'extraction_fields_error', 'extraction_area_error'].includes(error.message)) throw error
+        if (error instanceof DOMException && error.name === 'AbortError') throw new Error('timeout_error')
+        throw new Error('request_error')
+      } finally { clearTimeout(timeout) }
+    },
     async testConnection() {
       if (!config.apiKey || !config.baseUrl || !config.model) return { success: false, error: 'authentication_error' }
       const controller = new AbortController()
