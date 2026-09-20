@@ -14,6 +14,62 @@ test('Stage B recomputes blocking and incomplete statuses', async () => { const 
 test('Stage B strictly rejects missing protocol fields', async () => { await rejects(service({ checks: [] }).reviewAuditExtractions(input), /audit_result_parse_error/); await rejects(service({ coreChecksComplete: true }).reviewAuditExtractions(input), /audit_result_parse_error/) })
 test('Stage B adds unreadable checks without duplicates', async () => { const extractionWithUnreadable: AuditExtraction = { ...extraction('reference'), fields: { ...extraction('reference').fields, shelfLife: { status: 'unreadable' } } }; const result = await service({ coreChecksComplete: true, checks: [{ category: 'unreadable', field: 'shelfLife', source: 'reference.png', severity: 'review', verificationStatus: 'needs_review', issue: '人工确认', unreadable: true }] }).reviewAuditExtractions({ ...input, extractions: [extractionWithUnreadable, extraction('package')] }); strictEqual(result.checks?.filter(check => check.category === 'unreadable').length, 1); strictEqual(result.overallStatus, 'needs_review') })
 
+test('Stage B deterministically adds a confirmed blocking barcode mismatch', async () => {
+  const result = await service({ coreChecksComplete: true, checks: [] }).reviewAuditExtractions({ ...input, extractions: [
+    { ...extraction('reference'), fields: { ...extraction('reference').fields, barcodeText: { status: 'found', value: '694229363260' } } },
+    { ...extraction('package'), fields: { ...extraction('package').fields, barcodeText: { status: 'found', value: '6942293632602' } } },
+  ] })
+  const mismatch = result.checks?.find(check => check.category === 'field_mismatch' && check.field === 'barcodeText')
+  deepStrictEqual(mismatch, { category: 'field_mismatch', field: 'barcodeText', severity: 'blocking', verificationStatus: 'confirmed', expected: '694229363260', actual: '6942293632602', issue: '包装条码与审核依据不一致', suggestion: '请核对并修改，使包装条码与审核依据一致' })
+})
+
+test('Stage B does not duplicate an equivalent provider barcode mismatch', async () => {
+  const mismatch = { category: 'field_mismatch' as const, field: 'barcodeText' as const, severity: 'blocking' as const, verificationStatus: 'confirmed' as const, expected: '694229363260', actual: '6942293632602', issue: '包装条码与审核依据不一致' }
+  const result = await service({ coreChecksComplete: true, checks: [mismatch] }).reviewAuditExtractions({ ...input, extractions: [
+    { ...extraction('reference'), fields: { ...extraction('reference').fields, barcodeText: { status: 'found', value: '694229363260' } } },
+    { ...extraction('package'), fields: { ...extraction('package').fields, barcodeText: { status: 'found', value: '6942293632602' } } },
+  ] })
+  strictEqual(result.checks?.filter(check => check.category === 'field_mismatch' && check.field === 'barcodeText').length, 1)
+})
+
+test('Stage B removes provider-guessed barcode mismatch when package barcode is unreadable', async () => {
+  const guessed = { category: 'field_mismatch' as const, field: 'barcodeText' as const, severity: 'blocking' as const, verificationStatus: 'confirmed' as const, expected: '694229363260', actual: '6972333513050', issue: '不同' }
+  const result = await service({ coreChecksComplete: true, checks: [guessed] }).reviewAuditExtractions({ ...input, extractions: [
+    { ...extraction('reference'), fields: { ...extraction('reference').fields, barcodeText: { status: 'found', value: '694229363260' } } },
+    { ...extraction('package'), fields: { ...extraction('package').fields, barcodeText: { status: 'unreadable' } } },
+  ] })
+  strictEqual(result.checks?.some(check => check.field === 'barcodeText' && JSON.stringify(check).includes('6972333513050')), false)
+  strictEqual(result.checks?.some(check => check.category === 'unreadable' && check.field === 'barcodeText'), true)
+})
+
+test('Stage B replaces provider barcode mismatch with structured barcode values', async () => {
+  const guessed = { category: 'field_mismatch' as const, field: 'barcodeText' as const, severity: 'blocking' as const, verificationStatus: 'confirmed' as const, expected: 'wrong', actual: '6972333513050', issue: '不同' }
+  const result = await service({ coreChecksComplete: true, checks: [guessed] }).reviewAuditExtractions({ ...input, extractions: [
+    { ...extraction('reference'), fields: { ...extraction('reference').fields, barcodeText: { status: 'found', value: '694229363260' } } },
+    { ...extraction('package'), fields: { ...extraction('package').fields, barcodeText: { status: 'found', value: '6942293632602' } } },
+  ] })
+  const mismatches = result.checks?.filter(check => check.category === 'field_mismatch' && check.field === 'barcodeText')
+  deepStrictEqual(mismatches, [{ category: 'field_mismatch', field: 'barcodeText', severity: 'blocking', verificationStatus: 'confirmed', expected: '694229363260', actual: '6942293632602', issue: '包装条码与审核依据不一致', suggestion: '请核对并修改，使包装条码与审核依据一致' }])
+})
+
+for (const status of ['not_found', 'unreadable'] as const) test(`Stage B does not silently accept package barcode ${status}`, async () => {
+  const result = await service({ coreChecksComplete: true, checks: [] }).reviewAuditExtractions({ ...input, extractions: [
+    { ...extraction('reference'), fields: { ...extraction('reference').fields, barcodeText: { status: 'found', value: '694229363260' } } },
+    { ...extraction('package'), fields: { ...extraction('package').fields, barcodeText: { status } } },
+  ] })
+  const checks = result.checks?.filter(check => check.category === 'unreadable' && check.field === 'barcodeText')
+  deepStrictEqual(checks, [{ category: 'unreadable', field: 'barcodeText', severity: 'review', verificationStatus: 'needs_review', expected: '694229363260', issue: '实际包装条码未能可靠确认，请人工核对', unreadable: true }])
+})
+
+test('Stage B does not duplicate the structured package barcode unreadable check', async () => {
+  const check = { category: 'unreadable' as const, field: 'barcodeText' as const, severity: 'review' as const, verificationStatus: 'needs_review' as const, expected: '694229363260', issue: '实际包装条码未能可靠确认，请人工核对', unreadable: true }
+  const result = await service({ coreChecksComplete: true, checks: [check] }).reviewAuditExtractions({ ...input, extractions: [
+    { ...extraction('reference'), fields: { ...extraction('reference').fields, barcodeText: { status: 'found', value: '694229363260' } } },
+    { ...extraction('package'), fields: { ...extraction('package').fields, barcodeText: { status: 'unreadable' } } },
+  ] })
+  strictEqual(result.checks?.filter(item => item.category === 'unreadable' && item.field === 'barcodeText').length, 1)
+})
+
 test('Stage B sends configured thinking only and parses message content apart from reasoning', async () => {
   const bodies: Array<Record<string, unknown>> = []
   const review = (thinkingMode?: 'disabled' | 'enabled') => createOpenAiAuditService({ baseUrl: 'https://provider.test', model: 'vision', apiKey: 'key', customInstructions: '', thinkingMode }, async (_url, init) => {

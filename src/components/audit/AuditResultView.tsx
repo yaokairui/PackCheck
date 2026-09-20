@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { ViolationCard } from './ViolationCard'
 import { AuditFeedbackCard } from './AuditFeedbackCard'
 import type { AuditFeedback, AuditFeedbackInput } from '@/auditFeedback'
+import { orderStructuredChecks } from '@/auditCheckDisplay'
 
 const categoryLabels = { field_mismatch: '信息不一致', compliance_risk: '合规风险', missing_information: '信息缺失', unreadable: '无法确认', wording_suggestion: '文案建议' }
 const severityLabels = { blocking: '必须修改', review: '人工确认', suggestion: '建议' }
@@ -38,6 +39,7 @@ export function AuditResultView({ result, previewUrl, filename, status = 'comple
   const blockingCount = structured ? result?.checks?.filter(check => check.severity === 'blocking').length ?? 0 : result?.violations.length ?? 0
   const reviewCount = structured ? result?.checks?.filter(check => check.severity === 'review' || check.verificationStatus === 'needs_review').length ?? 0 : 0
   const suggestionCount = structured ? result?.checks?.filter(check => check.severity === 'suggestion').length ?? 0 : result?.suggestions.length ?? 0
+  const orderedChecks = structured ? orderStructuredChecks(result.checks ?? []) : []
   const copy = async () => {
     if (!result?.correctedText) return
     await navigator.clipboard.writeText(result.correctedText)
@@ -62,7 +64,7 @@ export function AuditResultView({ result, previewUrl, filename, status = 'comple
 
     {result?.violations.map((item, index) => <ViolationCard key={`v-${index}`} type={`必须修改 · ${item.type}`} text={item.text} issue={item.issue} suggestion={item.suggestion} />)}
     {result?.suggestions.map((item, index) => <ViolationCard key={`s-${index}`} type={`优化建议 · ${item.type}`} text={item.text} suggestion={item.suggestion} />)}
-    {result?.checks?.map((check, index) => <Card key={`c-${index}`} className={check.severity === 'blocking' ? 'border-red-200' : check.severity === 'review' ? 'border-amber-200' : ''}><CardContent className="space-y-2 p-4"><div className="flex flex-wrap gap-2"><Badge>{severityLabels[check.severity]}</Badge>{check.category && <Badge className="border-slate-200 bg-slate-50 text-slate-700">{categoryLabels[check.category]}</Badge>}{check.field && <span className="text-sm font-medium">{check.field}</span>}</div><p className="text-sm text-slate-800">{check.issue}</p>{check.expected && check.actual && <dl className="grid gap-2 rounded bg-slate-50 p-3 text-sm sm:grid-cols-2"><div><dt className="text-slate-500">审核依据</dt><dd className="font-medium">{check.expected}</dd></div><div><dt className="text-slate-500">实际包装</dt><dd className="font-medium">{check.actual}</dd></div></dl>}{check.suggestion && <p className="text-sm text-slate-600">建议：{check.suggestion}</p>}{(check.source || check.location) && <p className="text-xs text-slate-500">{[check.source, check.location].filter(Boolean).join(' · ')}</p>}</CardContent></Card>)}
+    {orderedChecks.map((check, index) => <Card key={`c-${index}`} className={check.severity === 'blocking' ? 'border-red-200' : check.severity === 'review' ? 'border-amber-200' : ''}><CardContent className="space-y-2 p-4"><div className="flex flex-wrap gap-2"><Badge>{severityLabels[check.severity]}</Badge>{check.category && <Badge className="border-slate-200 bg-slate-50 text-slate-700">{categoryLabels[check.category]}</Badge>}{check.field && <span className="text-sm font-medium">{check.field}</span>}</div><p className="text-sm text-slate-800">{check.issue}</p>{check.expected && check.actual && <dl className="grid gap-2 rounded bg-slate-50 p-3 text-sm sm:grid-cols-2"><div><dt className="text-slate-500">审核依据</dt><dd className="font-medium">{check.expected}</dd></div><div><dt className="text-slate-500">实际包装</dt><dd className="font-medium">{check.actual}</dd></div></dl>}{check.suggestion && <p className="text-sm text-slate-600">建议：{check.suggestion}</p>}{(check.source || check.location) && <p className="text-xs text-slate-500">{[check.source, check.location].filter(Boolean).join(' · ')}</p>}</CardContent></Card>)}
 
     {result?.correctedText && <Card><CardHeader className="flex-row items-center justify-between"><CardTitle>修正文案</CardTitle><Button variant="ghost" size="sm" onClick={() => void copy()}><Clipboard className="size-3.5" aria-hidden="true" />复制文本</Button></CardHeader><CardContent><pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 font-mono text-sm leading-6 text-slate-700">{result.correctedText}</pre></CardContent></Card>}
     {status === 'completed' && result && auditId && onSaveFeedback && <AuditFeedbackCard feedback={feedback} onSave={input => onSaveFeedback(auditId, input)} />}

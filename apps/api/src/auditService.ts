@@ -3,6 +3,7 @@ import { normalizeProviderImage } from './imageNormalization.ts'
 import { parseAuditExtraction, type AuditExtraction } from './auditExtraction.ts'
 import type { AuditMode, SalesChannel } from '../../../src/auditContract.ts'
 import { calculateOverallStatus, parseAuditResult, type AuditResult, type AuditCheckResult } from '../../../src/auditResult.ts'
+import { reconcileBarcode, zxingBarcodeDecoder, type BarcodeDecoder } from './barcodeDecoder.ts'
 
 export interface AiConfig {
   baseUrl: string
@@ -68,7 +69,7 @@ const EXTRACTION_PROMPT = `你是包装图片文字结构化识别器。只提�
 每个 field 的值必须是 object，绝不能直接写字符串、null 或状态词。每个字段 status 只能是 found、not_found、unreadable。found 必须带非空 value；not_found 和 unreadable 不得带 value。not_found 表示图片中没有看到，unreadable 表示疑似存在但无法可靠读取。`
 
 function reviewPrompt(input: AuditReviewInput, rules: AuditRule[]): string {
-  return `你是包装审核器。只输出一个 JSON object，不输出 Markdown、解释性前后缀、推理或 correctedText。必须包含 boolean 类型的 coreChecksComplete 和 array 类型的 checks；summary 可选，但存在时必须是 string。checks 中每项必须符合审核项结构，包含 category、severity、verificationStatus，并按需提供 field、issue、suggestion、expected、actual、source、location。不要自行输出 overallStatus，最终状态由服务端计算。审核模式：${input.auditMode}；产品：${input.productName ?? ''}；客户：${input.customerName ?? ''}；销售渠道：${input.salesChannel}。reference 是审核依据，package 是最终包装。比较核心字段和完整文案，明确差异使用 field_mismatch、expected、actual、severity=blocking、verificationStatus=confirmed。仅 document 模式不要制造 expected/actual。启用规则：${JSON.stringify(rules)}。输入识别结果：${JSON.stringify(input.extractions)}。`
+  return `你是包装审核器。只输出一个 JSON object，不输出 Markdown、解释性前后缀、推理或 correctedText。必须包含 boolean 类型的 coreChecksComplete 和 array 类型的 checks；summary 可选，但存在时必须是 string。checks 中每项必须符合审核项结构，包含 category、severity、verificationStatus，并按需提供 field、issue、suggestion、expected、actual、source、location。不要自行输出 overallStatus，最终状态由服务端计算。审核模式：${input.auditMode}；产品：${input.productName ?? ''}；客户：${input.customerName ?? ''}；销售渠道：${input.salesChannel}。reference 是审核依据，package 是最终包装。比较核心字段和完整文案，明确差异使用 field_mismatch、expected、actual、severity=blocking、verificationStatus=confirmed。barcodeText 只能使用 fields.barcodeText.status=found 的结构化值，不得从 fullText 推断条码。仅 document 模式不要制造 expected/actual。启用规则：${JSON.stringify(rules)}。输入识别结果：${JSON.stringify(input.extractions)}。`
 }
 
 function parseStrictReview(raw: string): AuditResult {
@@ -87,6 +88,21 @@ function unreadableChecks(extractions: AuditExtraction[]): AuditCheckResult[] {
     for (const area of extraction.unreadableAreas) checks.push({ category: 'unreadable', source: extraction.source, location: area.location, severity: 'review', verificationStatus: 'needs_review', issue: area.reason, unreadable: true })
   }
   return checks
+}
+
+function deterministicBarcodeMismatch(input: AuditReviewInput, checks: AuditCheckResult[]): AuditCheckResult[] {
+  const withoutProviderBarcodeMismatch = checks.filter(check => !(check.category === 'field_mismatch' && check.field === 'barcodeText'))
+  if (input.auditMode !== 'comparison') return withoutProviderBarcodeMismatch
+  const reference = input.extractions.find(item => item.role === 'reference')?.fields.barcodeText
+  const packageField = input.extractions.find(item => item.role === 'package')?.fields.barcodeText
+  if (reference?.status !== 'found') return withoutProviderBarcodeMismatch
+  const existingUnreadable = withoutProviderBarcodeMismatch.find(check => check.category === 'unreadable' && check.field === 'barcodeText' && check.expected === reference.value && check.issue === '实际包装条码未能可靠确认，请人工核对')
+  const withoutGenericBarcodeUnreadable = withoutProviderBarcodeMismatch.filter(check => !(check.category === 'unreadable' && check.field === 'barcodeText'))
+  if (packageField?.status === 'not_found' || packageField?.status === 'unreadable') {
+    return [...withoutGenericBarcodeUnreadable, existingUnreadable ?? { category: 'unreadable', field: 'barcodeText', severity: 'review', verificationStatus: 'needs_review', expected: reference.value, issue: '实际包装条码未能可靠确认，请人工核对', unreadable: true }]
+  }
+  if (packageField?.status !== 'found' || reference.value === packageField.value) return withoutProviderBarcodeMismatch
+  return [...withoutProviderBarcodeMismatch, { category: 'field_mismatch', field: 'barcodeText', severity: 'blocking', verificationStatus: 'confirmed', expected: reference.value, actual: packageField.value, issue: '包装条码与审核依据不一致', suggestion: '请核对并修改，使包装条码与审核依据一致' }]
 }
 
 function estimateBase64Bytes(value: string): number {
@@ -211,6 +227,7 @@ export function createOpenAiAuditService(
   debugLogger: AuditDebugLogger = defaultDebugLogger,
   auditTimeoutMs = AUDIT_REQUEST_TIMEOUT_MS,
   imageNormalizer: ImageNormalizer = normalizeProviderImage,
+  barcodeDecoder: BarcodeDecoder = zxingBarcodeDecoder,
 ): { audit(input: ServerAuditInput): Promise<ServerAuditResponse>; extractAuditImage(input: AuditExtractionInput): Promise<AuditExtraction>; reviewAuditExtractions(input: AuditReviewInput): Promise<AuditResult>; testConnection(): Promise<AiConnectionTestResponse> } {
   return {
     async reviewAuditExtractions(input) {
@@ -245,7 +262,7 @@ export function createOpenAiAuditService(
           throw error
         }
         const additions = unreadableChecks(input.extractions).filter(extra => !parsed.checks?.some(existing => existing.category === extra.category && existing.source === extra.source && existing.field === extra.field && existing.location === extra.location))
-        const checks = [...(parsed.checks ?? []), ...additions]
+        const checks = deterministicBarcodeMismatch(input, [...(parsed.checks ?? []), ...additions])
         const hasRequiredInputs = input.auditMode === 'document' ? input.extractions.some(item => item.role === 'reference') : input.extractions.some(item => item.role === 'reference') && input.extractions.some(item => item.role === 'package')
         const coreChecksComplete = parsed.coreChecksComplete && hasRequiredInputs
         return { ...parsed, checks, coreChecksComplete, overallStatus: calculateOverallStatus({ coreChecksComplete, checks }) }
@@ -269,6 +286,9 @@ export function createOpenAiAuditService(
           max_tokens: 4096,
           ...(config.thinkingMode ? { thinking: { type: config.thinkingMode } } : {}),
         }
+        const barcodePromise = barcodeDecoder.decode(input.imageBase64, input.mimeType)
+          .then(decoded => ({ decoded, failure: undefined as string | undefined }))
+          .catch(error => ({ decoded: [], failure: error instanceof Error ? error.message : 'decoder_error' }))
         const response = await fetchImpl(providerUrl(config.baseUrl), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
@@ -314,7 +334,20 @@ export function createOpenAiAuditService(
           })
           throw new Error('parse_error')
         }
-        try { return parseAuditExtraction(text, input.originalFilename, input.role) } catch (error) {
+        try {
+          const extraction = parseAuditExtraction(text, input.originalFilename, input.role)
+          const barcodeResult = await barcodePromise
+          if (barcodeResult.failure) {
+            debugLogger('audit_barcode_reconcile', { outcome: 'decoder_failure', format: undefined, candidateCount: 0, decoderFailureCategory: barcodeResult.failure })
+            if (extraction.fields.barcodeText.status === 'found') extraction.fields.barcodeText = { status: 'unreadable' }
+          }
+          else {
+            const reconciled = reconcileBarcode(barcodeResult.decoded, extraction.fields.barcodeText, input.role)
+            debugLogger('audit_barcode_reconcile', { outcome: reconciled.status, format: barcodeResult.decoded.length === 1 ? barcodeResult.decoded[0].format : undefined, candidateCount: barcodeResult.decoded.length, decoderFailureCategory: undefined })
+            extraction.fields.barcodeText = reconciled
+          }
+          return extraction
+        } catch (error) {
           const fieldTypes = extractionFieldTypes(text)
           debugLogger('audit_extraction_parse_failure', {
             status: response.status,
