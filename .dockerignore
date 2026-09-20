@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+!.env.internal.example
+.git
+node_modules
+dist
+release
+*.tar.gz
+.DS_Store
+._*
