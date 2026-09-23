@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import Settings from './Settings'
 import './App.css'
 import { createLegacyAuditGateway } from './auditGateway'
-import { createServerAuditGateway, fetchServerTaskHistory, fetchServerTaskHistoryItem, type ServerTaskHistoryDetail, type ServerTaskHistoryItem } from './serverAuditGateway'
+import { createServerAuditGateway, fetchServerTaskHistory, fetchServerTaskHistoryItem, updateServerTaskProductName, type ServerTaskHistoryDetail, type ServerTaskHistoryItem } from './serverAuditGateway'
 import { fileHasPdfHeader, shouldConvertToPng } from './pdfFileDetection'
 import { convertPdfFirstPageToPng } from './pdfToPng'
 import { parseAuditResult, type AuditResult } from './auditResult'
@@ -200,7 +200,7 @@ function App() {
 
   return <AppShell activePage={activePage} onPageChange={setActivePage} serverMode={isServerAuditMode} onOpenSettings={() => setShowSettings(true)}>
     {activePage === 'audit' && (isServerAuditMode ? <TaskAuditWorkbench /> : <AuditWorkbench images={images} selectedId={selectedImageId} isAuditing={isAuditing} onSelectFiles={files => void handleFiles(files)} onSelect={setSelectedImageId} onAudit={() => void handleAudit()} onClear={clearImages} onSaveFeedback={undefined} onExport={undefined} />)}
-    {activePage === 'history' && isServerAuditMode && <><TaskHistoryPage items={taskHistory} error={historyError} search={historySearch} status={taskHistoryStatus} loading={taskHistoryLoading} onSearchChange={setHistorySearch} onStatusChange={setTaskHistoryStatus} onRefresh={refreshTaskHistory} onView={batchId => { setTaskHistoryDetail(null); setTaskHistoryDetailError(null); setTaskHistoryDetailLoading(true); fetchServerTaskHistoryItem(batchId).then(setTaskHistoryDetail).catch(error => setTaskHistoryDetailError(friendlyUiError(error, '任务详情加载失败'))).finally(() => setTaskHistoryDetailLoading(false)) }} /><TaskHistoryDetail item={taskHistoryDetail} loading={taskHistoryDetailLoading} error={taskHistoryDetailError} onOpenChange={open => { if (!open) { setTaskHistoryDetail(null); setTaskHistoryDetailError(null) } }} /></>}
+    {activePage === 'history' && isServerAuditMode && <><TaskHistoryPage items={taskHistory} error={historyError} search={historySearch} status={taskHistoryStatus} loading={taskHistoryLoading} onSearchChange={setHistorySearch} onStatusChange={setTaskHistoryStatus} onRefresh={refreshTaskHistory} onView={batchId => { setTaskHistoryDetail(null); setTaskHistoryDetailError(null); setTaskHistoryDetailLoading(true); fetchServerTaskHistoryItem(batchId).then(setTaskHistoryDetail).catch(error => setTaskHistoryDetailError(friendlyUiError(error, '任务详情加载失败'))).finally(() => setTaskHistoryDetailLoading(false)) }} /><TaskHistoryDetail item={taskHistoryDetail} loading={taskHistoryDetailLoading} error={taskHistoryDetailError} onRename={taskHistoryDetail ? name => updateServerTaskProductName(taskHistoryDetail.batchId, name).then(updated => { setTaskHistoryDetail(updated); setTaskHistory(prev => prev.map(row => row.batchId === updated.batchId ? { ...row, productName: updated.productName } : row)); return updated }) : undefined} onOpenChange={open => { if (!open) { setTaskHistoryDetail(null); setTaskHistoryDetailError(null) } }} /></>}
     {activePage === 'rules' && <RulesPage serverMode={isServerAuditMode} currentConfig={apiConfig} onSave={handleSaveConfig} />}
     {showSettings && !isServerAuditMode && <Settings currentConfig={apiConfig} onSave={handleSaveConfig} onClose={() => setShowSettings(false)} />}
   </AppShell>

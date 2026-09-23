@@ -4,6 +4,7 @@ import { parseAuditExtraction, type AuditExtraction } from './auditExtraction.ts
 import type { AuditMode, SalesChannel } from '../../../src/auditContract.ts'
 import { calculateOverallStatus, parseAuditResult, type AuditResult, type AuditCheckResult } from '../../../src/auditResult.ts'
 import { reconcileBarcode, zxingBarcodeDecoder, type BarcodeDecoder } from './barcodeDecoder.ts'
+import { calculateAuditScore } from '../../../src/auditScore.ts'
 
 export interface AiConfig {
   baseUrl: string
@@ -69,15 +70,113 @@ const EXTRACTION_PROMPT = `你是包装图片文字结构化识别器。只提�
 每个 field 的值必须是 object，绝不能直接写字符串、null 或状态词。每个字段 status 只能是 found、not_found、unreadable。found 必须带非空 value；not_found 和 unreadable 不得带 value。not_found 表示图片中没有看到，unreadable 表示疑似存在但无法可靠读取。`
 
 function reviewPrompt(input: AuditReviewInput, rules: AuditRule[]): string {
-  return `你是包装审核器。只输出一个 JSON object，不输出 Markdown、解释性前后缀、推理或 correctedText。必须包含 boolean 类型的 coreChecksComplete 和 array 类型的 checks；summary 可选，但存在时必须是 string。checks 中每项必须符合审核项结构，包含 category、severity、verificationStatus，并按需提供 field、issue、suggestion、expected、actual、source、location。不要自行输出 overallStatus，最终状态由服务端计算。审核模式：${input.auditMode}；产品：${input.productName ?? ''}；客户：${input.customerName ?? ''}；销售渠道：${input.salesChannel}。reference 是审核依据，package 是最终包装。比较核心字段和完整文案，明确差异使用 field_mismatch、expected、actual、severity=blocking、verificationStatus=confirmed。barcodeText 只能使用 fields.barcodeText.status=found 的结构化值，不得从 fullText 推断条码。仅 document 模式不要制造 expected/actual。启用规则：${JSON.stringify(rules)}。输入识别结果：${JSON.stringify(input.extractions)}。`
+  return `你是包装审核器。请严格遵循以下输出协议：
+
+只输出一个完整、合法的 JSON object。禁止 Markdown、代码围栏、注释、禁止输出额外解释文本、前后缀、推理过程及 correctedText。JSON 必须使用双引号包围键和字符串，不能输出尾随逗号。顶层只允许 coreChecksComplete、checks、summary 三个字段；summary 可省略，若提供必须是 string。
+
+输出结构示例（没有需要报告的问题时）：
+{
+  "coreChecksComplete": true,
+  "checks": [],
+  "summary": "核心检查已完成"
+}
+
+单条 check 示例：
+{
+  "category": "wording_suggestion",
+  "severity": "suggestion",
+  "verificationStatus": "confirmed",
+  "issue": "该处文案可以更准确",
+  "suggestion": "使用更准确的描述"
+}
+
+coreChecksComplete 必须是 JSON boolean；checks 必须是 array。每条 check 必须是 object，并且必须包含非空 string 类型的 category、severity、verificationStatus、issue。category 必须逐字使用上述 5 个英文枚举值之一，只能是 field_mismatch、compliance_risk、missing_information、unreadable、wording_suggestion；严禁自行创造、翻译、复数化或替换 category。按问题本质选择：field_mismatch=审核依据与包装之间可明确比较的字段/文案不一致；compliance_risk=包装内容存在合规风险或承诺风险；missing_information=包装确实缺少应有信息；unreadable=图片中疑似有相关内容但无法可靠读取；wording_suggestion=不阻断的文案优化。不要使用任何其他分类名称（例如 product_comparison、claim、other）；无法匹配时仍须从这五项中选择最贴近的一项，不能新增值。severity 只能是 blocking、review、suggestion；verificationStatus 只能是 confirmed、needs_review。可选字段仅限 field、expected、actual、source、location、suggestion（均为 string）和 unreadable（boolean）；不适用时省略，不得输出 null、其他类型或未列出的字段。不得输出 overallStatus 或 score，由服务端确定。
+
+checks 只允许包含需要处理、需要人工确认或建议优化的 actionable 项目。“未发现问题”“未发现绝对化用语”“未发现医疗承诺”“符合要求”“已包含必要信息”等正常完成结论不得生成 check，更不得生成 review。缺失或不确定的结构不要猜测，也不要将正常完成结果转成 review。
+
+审核模式：${input.auditMode}；产品：${input.productName ?? ''}；客户：${input.customerName ?? ''}；销售渠道：${input.salesChannel}。reference 是审核依据，package 是最终包装。比较核心字段和完整文案，明确差异使用 field_mismatch、expected、actual、severity=blocking、verificationStatus=confirmed。barcodeText 只能使用 fields.barcodeText.status=found 的结构化值，不得从 fullText 推断条码。仅 document 模式不要制造 expected/actual。启用规则：${JSON.stringify(rules)}。输入识别结果：${JSON.stringify(input.extractions)}。`
+}
+
+interface ReviewValidationIssue {
+  path: string
+  code: 'invalid_json' | 'invalid_type' | 'invalid_enum' | 'missing_required_field' | 'invalid_value' | 'unknown_field'
+  expectedType?: string
+  actualType?: string
+  allowedValues?: string[]
+}
+
+class AuditReviewValidationError extends Error {
+  readonly issues: ReviewValidationIssue[]
+
+  constructor(issues: ReviewValidationIssue[]) {
+    super('audit_result_parse_error')
+    this.name = 'AuditReviewValidationError'
+    this.issues = issues
+  }
+}
+
+function valueType(value: unknown): string {
+  if (value === null) return 'null'
+  if (Array.isArray(value)) return 'array'
+  return typeof value
 }
 
 function parseStrictReview(raw: string): AuditResult {
   let value: unknown
-  try { value = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim()) } catch { throw new Error('audit_result_parse_error') }
-  if (!value || typeof value !== 'object') throw new Error('audit_result_parse_error')
+  try { value = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim()) } catch { throw new AuditReviewValidationError([{ path: '$', code: 'invalid_json' }]) }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new AuditReviewValidationError([{ path: '$', code: 'invalid_type', expectedType: 'object', actualType: valueType(value) }])
   const data = value as Record<string, unknown>
-  if (!Array.isArray(data.checks) || typeof data.coreChecksComplete !== 'boolean' || (data.summary !== undefined && typeof data.summary !== 'string')) throw new Error('audit_result_parse_error')
+  const issues: ReviewValidationIssue[] = []
+  const topLevelFields = new Set(['coreChecksComplete', 'checks', 'summary', 'score', 'overallStatus'])
+  const pathSegment = (key: string) => /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(key) ? key : '<unknown>'
+  for (const key of Object.keys(data)) if (!topLevelFields.has(key)) issues.push({ path: `$.${pathSegment(key)}`, code: 'unknown_field' })
+
+  if (!Object.hasOwn(data, 'checks')) issues.push({ path: 'checks', code: 'missing_required_field' })
+  else if (!Array.isArray(data.checks)) issues.push({ path: 'checks', code: 'invalid_type', expectedType: 'array', actualType: valueType(data.checks) })
+  if (!Object.hasOwn(data, 'coreChecksComplete')) issues.push({ path: 'coreChecksComplete', code: 'missing_required_field' })
+  else if (typeof data.coreChecksComplete !== 'boolean') issues.push({ path: 'coreChecksComplete', code: 'invalid_type', expectedType: 'boolean', actualType: valueType(data.coreChecksComplete) })
+  if (Object.hasOwn(data, 'summary') && typeof data.summary !== 'string') issues.push({ path: 'summary', code: 'invalid_type', expectedType: 'string', actualType: valueType(data.summary) })
+
+  const enums: Record<string, string[]> = {
+    category: ['field_mismatch', 'compliance_risk', 'missing_information', 'unreadable', 'wording_suggestion'],
+    severity: ['blocking', 'review', 'suggestion'],
+    verificationStatus: ['confirmed', 'needs_review'],
+  }
+  const requiredFields = ['category', 'severity', 'verificationStatus', 'issue']
+  const optionalStringFields = ['field', 'expected', 'actual', 'source', 'location', 'suggestion']
+  const allowedCheckFields = new Set([...requiredFields, ...optionalStringFields, 'unreadable'])
+  if (Array.isArray(data.checks)) {
+    for (const [index, check] of data.checks.entries()) {
+      const path = `checks[${index}]`
+      if (!check || typeof check !== 'object' || Array.isArray(check)) {
+        issues.push({ path, code: 'invalid_type', expectedType: 'object', actualType: valueType(check) })
+        continue
+      }
+      const item = check as Record<string, unknown>
+      for (const key of Object.keys(item)) if (!allowedCheckFields.has(key)) issues.push({ path: `${path}.${pathSegment(key)}`, code: 'unknown_field' })
+      for (const field of requiredFields) {
+        const fieldPath = `${path}.${field}`
+        if (!Object.hasOwn(item, field)) {
+          issues.push({ path: fieldPath, code: 'missing_required_field' })
+          continue
+        }
+        const fieldValue = item[field]
+        if (typeof fieldValue !== 'string') {
+          issues.push({ path: fieldPath, code: 'invalid_type', expectedType: 'string', actualType: valueType(fieldValue) })
+        } else if (enums[field] && !enums[field].includes(fieldValue)) {
+          const safeEnumToken = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(fieldValue) ? fieldValue : undefined
+          issues.push({ path: fieldPath, code: 'invalid_enum', allowedValues: enums[field], ...(safeEnumToken ? { actualEnum: safeEnumToken } : {}) })
+        } else if (field === 'issue' && !fieldValue.trim()) {
+          issues.push({ path: fieldPath, code: 'invalid_value', expectedType: 'non-empty string', actualType: 'string' })
+        }
+      }
+      for (const field of optionalStringFields) {
+        if (Object.hasOwn(item, field) && typeof item[field] !== 'string') issues.push({ path: `${path}.${field}`, code: 'invalid_type', expectedType: 'string', actualType: valueType(item[field]) })
+      }
+      if (Object.hasOwn(item, 'unreadable') && typeof item.unreadable !== 'boolean') issues.push({ path: `${path}.unreadable`, code: 'invalid_type', expectedType: 'boolean', actualType: valueType(item.unreadable) })
+    }
+  }
+  if (issues.length) throw new AuditReviewValidationError(issues)
   return parseAuditResult(raw)
 }
 
@@ -202,7 +301,9 @@ function reviewJsonShape(text: string): Record<string, unknown> {
   try {
     const value = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim())
     if (!value || typeof value !== 'object' || Array.isArray(value)) return { topLevelType: Array.isArray(value) ? 'array' : typeof value }
-    return { topLevelType: 'object', topLevelKeys: Object.keys(value as Record<string, unknown>).sort() }
+    const keys = Object.keys(value as Record<string, unknown>)
+    const knownKeys = new Set(['coreChecksComplete', 'checks', 'summary', 'score', 'overallStatus'])
+    return { topLevelType: 'object', topLevelKeys: keys.filter(key => knownKeys.has(key)).sort(), unknownTopLevelFieldCount: keys.filter(key => !knownKeys.has(key)).length }
   } catch { return { topLevelType: 'invalid_json' } }
 }
 
@@ -258,14 +359,17 @@ export function createOpenAiAuditService(
         }
         let parsed: AuditResult
         try { parsed = parseStrictReview(text) } catch (error) {
-          debugLogger('audit_review_parse_failure', { status: response.status, model: config.model, phase: 'audit_result_parse', finishReason, contentLength: textLength(content), hasReasoningContent, ...reviewJsonShape(text), ...(config.thinkingMode ? { thinkingMode: config.thinkingMode } : {}), providerRequestId: providerRequestId(response.headers) })
+          const validationIssues = error instanceof AuditReviewValidationError ? error.issues : [{ path: '$', code: 'invalid_protocol' }]
+          debugLogger('audit_review_parse_failure', { status: response.status, model: config.model, phase: 'audit_result_parse', finishReason, contentLength: textLength(content), hasReasoningContent, ...reviewJsonShape(text), validationErrorCount: validationIssues.length, validationErrors: validationIssues.slice(0, 30), ...(config.thinkingMode ? { thinkingMode: config.thinkingMode } : {}), providerRequestId: providerRequestId(response.headers) })
           throw error
         }
         const additions = unreadableChecks(input.extractions).filter(extra => !parsed.checks?.some(existing => existing.category === extra.category && existing.source === extra.source && existing.field === extra.field && existing.location === extra.location))
         const checks = deterministicBarcodeMismatch(input, [...(parsed.checks ?? []), ...additions])
         const hasRequiredInputs = input.auditMode === 'document' ? input.extractions.some(item => item.role === 'reference') : input.extractions.some(item => item.role === 'reference') && input.extractions.some(item => item.role === 'package')
-        const coreChecksComplete = parsed.coreChecksComplete && hasRequiredInputs
-        return { ...parsed, checks, coreChecksComplete, overallStatus: calculateOverallStatus({ coreChecksComplete, checks }) }
+        const coreChecksComplete = parsed.coreChecksComplete === true && hasRequiredInputs
+        const overallStatus = calculateOverallStatus({ coreChecksComplete, checks })
+        const score = calculateAuditScore({ checks, coreChecksComplete, overallStatus })
+        return { ...parsed, checks, coreChecksComplete, overallStatus, score }
       } catch (error) { if (error instanceof DOMException && error.name === 'AbortError') throw new Error('timeout_error'); if (error instanceof Error) throw error; throw new Error('request_error') } finally { clearTimeout(timeout) }
     },
     async extractAuditImage(input) {

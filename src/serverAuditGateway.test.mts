@@ -1,6 +1,7 @@
 import { deepStrictEqual, strictEqual } from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
+import { resolveServerAssetUrl } from './serverAuditGateway.ts'
 
 import {
   createServerAuditGateway,
@@ -202,4 +203,10 @@ test('does not contain API-key or localStorage plumbing', async () => {
   strictEqual(source.includes('apiKey'), false)
   strictEqual(source.includes('localStorage'), false)
   strictEqual(source.includes('Authorization'), false)
+})
+test('resolves server asset URLs for same-origin and absolute API deployments', () => {
+  strictEqual(resolveServerAssetUrl('/api/audit-tasks/b/items/i/thumbnail', ''), '/api/audit-tasks/b/items/i/thumbnail')
+  strictEqual(resolveServerAssetUrl('/api/audit-tasks/b/items/i/thumbnail', '/api'), '/api/audit-tasks/b/items/i/thumbnail')
+  strictEqual(resolveServerAssetUrl('/api/audit-tasks/b/items/i/thumbnail', 'https://server.example.com'), 'https://server.example.com/api/audit-tasks/b/items/i/thumbnail')
+  strictEqual(resolveServerAssetUrl('https://cdn.example.com/image.jpg', '/api'), 'https://cdn.example.com/image.jpg')
 })

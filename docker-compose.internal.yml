@@ -23,9 +23,12 @@ services:
       AI_MODEL: ${AI_MODEL:?set AI_MODEL}
       AI_THINKING_MODE: ${AI_THINKING_MODE:-}
       AI_API_KEY: ${AI_API_KEY:?set AI_API_KEY}
-      CORS_ORIGIN: ${CORS_ORIGIN:-null}
+      CORS_ORIGIN: "http://localhost,${CORS_ORIGIN:-http://localhost:5173}"
+      AUDIT_STORAGE_DIR: /var/lib/packcheck/audit-images
     ports:
       - "4310:4310"
+    volumes:
+      - packcheck-internal-audit-images:/var/lib/packcheck/audit-images
     depends_on:
       postgres:
         condition: service_healthy
@@ -42,3 +45,4 @@ services:
     restart: unless-stopped
 volumes:
   packcheck-internal-postgres:
+  packcheck-internal-audit-images:

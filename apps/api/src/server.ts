@@ -9,6 +9,7 @@ import { createPgAuditFeedbackStore } from './auditFeedback.ts'
 import { createPgRuleStore } from './rules.ts'
 import { createDbPool } from './db.ts'
 import { runMigrationsWithRetry } from './startup.ts'
+import { prepareAuditStorage } from './auditImageStorage.ts'
 
 export function isMainModule(metaUrl: string, argvPath: string | undefined): boolean {
   return argvPath !== undefined && fileURLToPath(metaUrl) === resolve(argvPath)
@@ -18,6 +19,7 @@ export async function startServer(): Promise<void> {
   const config = loadApiConfig(process.env)
   const aiConfig = loadAiConfig(process.env)
   const database = createDbPool(config)
+  await prepareAuditStorage(config.auditStorageDir!)
 
   try {
     await runMigrationsWithRetry(database.pool)
@@ -32,6 +34,8 @@ export async function startServer(): Promise<void> {
     organizationId: config.internalOrganizationId ?? DEFAULT_INTERNAL_ORGANIZATION_ID,
     userId: config.internalUserId ?? DEFAULT_INTERNAL_USER_ID,
   }
+  const history = createPgAuditHistoryStore(database.pool, internalContext)
+  await history.interruptTasks?.()
   const app = await createApp({
     checkDatabase: database.checkDatabase,
     closeDatabase: database.close,
@@ -44,9 +48,10 @@ export async function startServer(): Promise<void> {
       builtin: rule.builtin,
     })))),
     rules,
-    history: createPgAuditHistoryStore(database.pool, internalContext),
+    history,
     feedback: createPgAuditFeedbackStore(database.pool, internalContext),
     corsOrigin: loadCorsOrigin(process.env),
+    auditStorageDir: config.auditStorageDir,
   })
 
   const shutdown = async () => {

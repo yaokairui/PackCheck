@@ -1,4 +1,5 @@
 import { Download, Eye, RefreshCw, Search } from 'lucide-react'
+import { useState } from 'react'
 import type { ServerTaskHistoryItem } from '@/serverAuditGateway'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -7,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { buildTaskHistoryCsv } from './task-history-csv'
 import { taskChannelLabel, taskLifecycleLabel, taskModeLabel, taskReviewLabel } from './task-history-labels'
+import { historyThumbnailState } from '@/historyUiBehavior'
 
 type TaskHistoryStatus = 'all' | 'pending' | 'processing' | 'completed' | 'failed'
 
@@ -23,6 +25,7 @@ interface TaskHistoryPageProps {
 }
 
 export function TaskHistoryPage({ items, error, search, status, loading, onSearchChange, onStatusChange, onRefresh, onView }: TaskHistoryPageProps) {
+  const [thumbnailErrors, setThumbnailErrors] = useState<Record<string, boolean>>({})
   const exportCsv = () => {
     if (items.length === 0) return
     const url = URL.createObjectURL(new Blob([buildTaskHistoryCsv(items)], { type: 'text/csv;charset=utf-8' }))
@@ -58,7 +61,7 @@ export function TaskHistoryPage({ items, error, search, status, loading, onSearc
       {error ? <div className="m-5 rounded border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error}</div> : loading ? <div className="p-12 text-center text-sm text-slate-500">正在加载任务历史…</div> : !items.length ? <div className="p-12 text-center text-sm text-slate-500">暂无审核任务</div> : <Table>
         <TableHeader><TableRow><TableHead>产品 / 客户</TableHead><TableHead>模式</TableHead><TableHead>系统状态</TableHead><TableHead>审核结果</TableHead><TableHead>文件</TableHead><TableHead>渠道</TableHead><TableHead>创建时间</TableHead><TableHead /></TableRow></TableHeader>
         <TableBody>{items.map(item => <TableRow key={item.batchId}>
-          <TableCell><div className="font-medium">{item.productName || '—'}</div><div className="text-xs text-slate-500">{item.customerName || '—'}</div></TableCell>
+          <TableCell><div className="flex items-center gap-2">{historyThumbnailState(item, Boolean(thumbnailErrors[item.batchId])) === 'available' ? <img src={item.thumbnailUrl} alt="" className="size-10 rounded object-cover" onError={() => setThumbnailErrors(value => ({ ...value, [item.batchId]: true }))} /> : <div className="flex size-10 items-center justify-center rounded bg-slate-100 text-center text-[10px] text-slate-500">缩略图不可用</div>}<div><div className="font-medium">{item.productName || '—'}</div><div className="text-xs text-slate-500">{item.customerName || '—'}</div></div></div></TableCell>
           <TableCell>{taskModeLabel(item.auditMode)}</TableCell>
           <TableCell><Badge>{taskLifecycleLabel(item.status)}</Badge></TableCell>
           <TableCell><Badge className={item.reviewStatus === 'blocked' ? 'border-red-200 bg-red-50 text-red-700' : ''}>{taskReviewLabel(item.reviewStatus)}</Badge></TableCell>

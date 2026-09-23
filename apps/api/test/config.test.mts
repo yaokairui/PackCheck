@@ -9,6 +9,7 @@ test('loads API port and database URL from environment', () => {
     databaseUrl: 'postgres://local/test',
     internalOrganizationId: '00000000-0000-0000-0000-000000000001',
     internalUserId: '00000000-0000-0000-0000-000000000002',
+    auditStorageDir: './data/audit-images',
   })
 })
 

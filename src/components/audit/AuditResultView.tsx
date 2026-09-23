@@ -1,6 +1,7 @@
 import { AlertCircle, CheckCircle2, Clipboard, Download } from 'lucide-react'
 import { useState } from 'react'
 import { calculateOverallStatus, type AuditResult } from '@/auditResult'
+import { calculateAuditScore, getEffectiveChecks, isScoreableAuditResult } from '@/auditScore'
 import { describeAuditError } from '@/uiError'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -36,10 +37,15 @@ export function AuditResultView({ result, previewUrl, filename, status = 'comple
   }) : (result && !result.fallbackText && result.violations.length === 0 ? 'passed' : 'blocked'))
   const passed = Boolean(result && overallStatus === 'passed' && !result.fallbackText)
   const structured = result?.checks !== undefined
-  const blockingCount = structured ? result?.checks?.filter(check => check.severity === 'blocking').length ?? 0 : result?.violations.length ?? 0
-  const reviewCount = structured ? result?.checks?.filter(check => check.severity === 'review' || check.verificationStatus === 'needs_review').length ?? 0 : 0
-  const suggestionCount = structured ? result?.checks?.filter(check => check.severity === 'suggestion').length ?? 0 : result?.suggestions.length ?? 0
-  const orderedChecks = structured ? orderStructuredChecks(result.checks ?? []) : []
+  const effectiveChecks = structured ? getEffectiveChecks(result?.checks ?? []) : []
+  const effectiveResult = result && structured && typeof result.coreChecksComplete === 'boolean' && overallStatus
+    ? { checks: result.checks ?? [], coreChecksComplete: result.coreChecksComplete, overallStatus }
+    : undefined
+  const score = effectiveResult && isScoreableAuditResult(effectiveResult) ? calculateAuditScore(effectiveResult) : undefined
+  const blockingCount = structured ? score?.counts.blocking ?? effectiveChecks.filter(check => check.severity === 'blocking').length : result?.violations.length ?? 0
+  const reviewCount = structured ? score?.counts.uncertainty ?? effectiveChecks.filter(check => check.severity === 'review' || check.verificationStatus === 'needs_review' || check.unreadable).length : 0
+  const suggestionCount = structured ? score?.counts.suggestion ?? effectiveChecks.filter(check => check.severity === 'suggestion').length : result?.suggestions.length ?? 0
+  const orderedChecks = structured ? orderStructuredChecks(effectiveChecks) : []
   const copy = async () => {
     if (!result?.correctedText) return
     await navigator.clipboard.writeText(result.correctedText)
@@ -51,6 +57,7 @@ export function AuditResultView({ result, previewUrl, filename, status = 'comple
     <Card>
       <CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle>审核摘要</CardTitle><div className="flex items-center gap-2">{result && <><Badge className="border-red-200 bg-red-50 text-red-700">{blockingCount} 必须修改</Badge>{structured && <Badge className="border-amber-200 bg-amber-50 text-amber-700">{reviewCount} 人工确认</Badge>}<Badge className="border-amber-200 bg-amber-50 text-amber-700">{suggestionCount} {structured ? '建议' : '优化建议'}</Badge></>}{status === 'completed' && result && auditTime && onExport && <Button variant="secondary" size="sm" onClick={onExport}><Download className="size-3.5" aria-hidden="true" />导出 JSON</Button>}</div></div></CardHeader>
       <CardContent>
+        {result && (score ? <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 p-4"><div className="flex items-baseline gap-2"><strong className="text-3xl text-slate-900">{score.score}</strong><span className="text-sm text-slate-500">/ 100</span><span className="text-sm font-medium text-slate-700">{score.band === 'excellent' ? '审核通过 / 整体良好' : score.band === 'optimize' ? '审核通过，但建议继续优化' : score.band === 'review' ? '待人工确认' : '需要整改'}</span></div><p className="mt-2 text-xs text-slate-600">原始得分 {score.rawScore} · 扣分 {score.deductions.total}（建议 {score.deductions.suggestion}、人工确认 {score.deductions.uncertainty}、必须修改 {score.deductions.blocking}）{score.statusLimit ? ` · 状态限制：${score.statusLimit.reason === 'needs_review' ? '人工确认区间 60–79' : score.statusLimit.reason === 'blocked' ? '整改区间 0–59' : '通过区间 80–100'}` : ''}</p></div> : structured ? <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">评分不可用</div> : null)}
         {status === 'auditing' && <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800" role="status">正在审核，请稍候…</div>}
         {status === 'pending' && <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">文件已加入队列，等待审核。</div>}
         {status === 'error' && <div className="flex gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800" role="alert"><AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /><div><strong>{errorState.title}</strong><p className="mt-1 leading-6">{errorState.message}</p></div></div>}

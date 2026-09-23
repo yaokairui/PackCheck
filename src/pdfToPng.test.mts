@@ -1,5 +1,6 @@
+import { readFile } from 'node:fs/promises'
 import { strictEqual } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it, test } from 'node:test'
 import { isPdfHeader, shouldConvertToPng } from './pdfFileDetection.ts'
 
 describe('PDF/AI file detection', () => {
@@ -12,4 +13,14 @@ describe('PDF/AI file detection', () => {
     strictEqual(shouldConvertToPng({ name: 'art.pdf', type: 'application/pdf' }, false), true)
     strictEqual(shouldConvertToPng({ name: 'pack.jpg', type: 'image/jpeg' }, false), false)
   })
+})
+
+test('bundles the PDF.js worker through a static Vite URL import', async () => {
+  const source = await readFile(new URL('./pdfToPng.ts', import.meta.url), 'utf8')
+
+  strictEqual(
+    source.includes("import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'"),
+    true,
+  )
+  strictEqual(source.includes("import('pdfjs-dist/build/pdf.worker.min.mjs?url')"), false)
 })

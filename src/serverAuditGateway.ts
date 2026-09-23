@@ -1,4 +1,4 @@
-import type { AuditGateway, AuditResponse, AuditTaskInput, AuditTaskResponse } from './auditContract.ts'
+import type { AuditGateway, AuditLifecyclePhase, AuditResponse, AuditTaskInput, AuditTaskResponse } from './auditContract.ts'
 import type { AuditRule, RuleSeverity } from './auditRules.ts'
 import type { AuditFeedback, AuditFeedbackInput } from './auditFeedback.ts'
 
@@ -25,8 +25,8 @@ export interface ServerHistoryList {
 }
 export type ServerTaskLifecycleStatus = 'pending' | 'processing' | 'completed' | 'failed'
 export type ServerTaskReviewStatus = 'passed' | 'needs_review' | 'blocked'
-export interface ServerTaskHistoryItem { batchId: string; auditMode?: 'document' | 'comparison'; productName?: string; customerName?: string; salesChannel: 'online' | 'offline' | 'unspecified'; reviewStatus?: ServerTaskReviewStatus; status: ServerTaskLifecycleStatus; fileCount: number; createdAt: string; completedAt?: string }
-export interface ServerTaskHistoryFile { id: string; batchId: string; originalFilename: string; mediaType: string; fileSize: number; status: ServerTaskLifecycleStatus; inputRole?: 'reference' | 'package'; extraction: unknown; errorMessage?: string; createdAt: string; startedAt?: string; completedAt?: string }
+export interface ServerTaskHistoryItem { batchId: string; auditMode?: 'document' | 'comparison'; productName?: string; customerName?: string; salesChannel: 'online' | 'offline' | 'unspecified'; reviewStatus?: ServerTaskReviewStatus; status: ServerTaskLifecycleStatus; phase?: AuditLifecyclePhase; completedCount?: number; failedCount?: number; fileCount: number; thumbnailUrl?: string; createdAt: string; completedAt?: string }
+export interface ServerTaskHistoryFile { id: string; batchId: string; originalFilename: string; mediaType: string; fileSize: number; status: ServerTaskLifecycleStatus; inputRole?: 'reference' | 'package'; extraction: unknown; errorMessage?: string; createdAt: string; startedAt?: string; completedAt?: string; imageUrl?: string; thumbnailUrl?: string; imageAvailable?: boolean }
 export interface ServerTaskHistoryDetail extends ServerTaskHistoryItem { result: unknown; errorMessage?: string; items: ServerTaskHistoryFile[] }
 export interface ServerTaskHistoryList { items: ServerTaskHistoryItem[]; total: number; page: number; pageSize: number }
 
@@ -66,6 +66,14 @@ function configuredApiUrl(): string {
   return env?.VITE_API_URL?.trim() || ''
 }
 
+export function resolveServerAssetUrl(url: string | undefined, baseUrl = configuredApiUrl()): string | undefined {
+  if (!url) return undefined
+  if (/^https?:\/\//i.test(url)) return url
+  const base = baseUrl.trim().replace(/\/$/, '')
+  if (!base || base.startsWith('/')) return url
+  return new URL(url, `${base}/`).toString()
+}
+
 export function auditApiUrl(baseUrl = configuredApiUrl()): string {
   const base = baseUrl.trim().replace(/\/$/, '')
   if (!base) return '/api/audits'
@@ -78,8 +86,9 @@ export function historyApiUrl(baseUrl = configuredApiUrl(), id?: string): string
 }
 export function taskHistoryApiUrl(baseUrl = configuredApiUrl(), batchId?: string): string { const base = baseUrl.trim().replace(/\/$/, ''); const root = !base ? '/api/audit-tasks' : base.endsWith('/api') ? `${base}/audit-tasks` : `${base}/api/audit-tasks`; return batchId ? `${root}/${encodeURIComponent(batchId)}` : root }
 
-export async function fetchServerTaskHistory(baseUrl = configuredApiUrl(), page = 1, pageSize = 20, filters: { search?: string; status?: Exclude<ServerTaskLifecycleStatus, 'all'> } = {}): Promise<ServerTaskHistoryList> { const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) }); if (filters.search) query.set('search', filters.search); if (filters.status) query.set('status', filters.status); const response = await fetch(`${taskHistoryApiUrl(baseUrl)}?${query}`); if (!response.ok) await readApiError(response, `任务历史加载失败 (${response.status})`); const payload = await response.json() as { success?: boolean; data?: ServerTaskHistoryList; error?: string }; if (!payload.success || !payload.data) throw new SharedRuleApiError(payload.error || '任务历史加载失败', response.status); return payload.data }
-export async function fetchServerTaskHistoryItem(batchId: string, baseUrl = configuredApiUrl()): Promise<ServerTaskHistoryDetail> { const response = await fetch(taskHistoryApiUrl(baseUrl, batchId)); if (!response.ok) await readApiError(response, `任务详情加载失败 (${response.status})`); const payload = await response.json() as { success?: boolean; data?: ServerTaskHistoryDetail; error?: string }; if (!payload.success || !payload.data) throw new SharedRuleApiError(payload.error || '任务详情加载失败', response.status); return payload.data }
+export async function fetchServerTaskHistory(baseUrl = configuredApiUrl(), page = 1, pageSize = 20, filters: { search?: string; status?: Exclude<ServerTaskLifecycleStatus, 'all'> } = {}): Promise<ServerTaskHistoryList> { const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) }); if (filters.search) query.set('search', filters.search); if (filters.status) query.set('status', filters.status); const response = await fetch(`${taskHistoryApiUrl(baseUrl)}?${query}`); if (!response.ok) await readApiError(response, `任务历史加载失败 (${response.status})`); const payload = await response.json() as { success?: boolean; data?: ServerTaskHistoryList; error?: string }; if (!payload.success || !payload.data) throw new SharedRuleApiError(payload.error || '任务历史加载失败', response.status); return { ...payload.data, items: payload.data.items.map(item => ({ ...item, thumbnailUrl: resolveServerAssetUrl(item.thumbnailUrl, baseUrl) })) } }
+export async function fetchServerTaskHistoryItem(batchId: string, baseUrl = configuredApiUrl()): Promise<ServerTaskHistoryDetail> { const response = await fetch(taskHistoryApiUrl(baseUrl, batchId)); if (!response.ok) await readApiError(response, `任务详情加载失败 (${response.status})`); const payload = await response.json() as { success?: boolean; data?: ServerTaskHistoryDetail; error?: string }; if (!payload.success || !payload.data) throw new SharedRuleApiError(payload.error || '任务详情加载失败', response.status); return { ...payload.data, items: payload.data.items.map(item => ({ ...item, imageUrl: resolveServerAssetUrl(item.imageUrl, baseUrl), thumbnailUrl: resolveServerAssetUrl(item.thumbnailUrl, baseUrl) })) } }
+export async function updateServerTaskProductName(batchId: string, productName: string | null, baseUrl = configuredApiUrl()): Promise<ServerTaskHistoryDetail> { const response = await fetch(taskHistoryApiUrl(baseUrl, batchId), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ productName }) }); if (!response.ok) await readApiError(response, `产品名称保存失败 (${response.status})`); const payload = await response.json() as { success?: boolean; data?: ServerTaskHistoryDetail; error?: string }; if (!payload.success || !payload.data) throw new SharedRuleApiError(payload.error || '产品名称保存失败', response.status); return { ...payload.data, items: payload.data.items.map(item => ({ ...item, imageUrl: resolveServerAssetUrl(item.imageUrl, baseUrl), thumbnailUrl: resolveServerAssetUrl(item.thumbnailUrl, baseUrl) })) } }
 
 export function rulesApiUrl(baseUrl = configuredApiUrl(), id?: string): string {
   const base = baseUrl.trim().replace(/\/$/, '')

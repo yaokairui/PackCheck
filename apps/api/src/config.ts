@@ -3,6 +3,7 @@ export interface ApiConfig {
   databaseUrl: string
   internalOrganizationId?: string
   internalUserId?: string
+  auditStorageDir?: string
 }
 
 export interface AiEnvironmentConfig {
@@ -37,6 +38,7 @@ export function loadApiConfig(env: ApiEnvironment): ApiConfig {
     databaseUrl,
     internalOrganizationId: env.INTERNAL_ORGANIZATION_ID?.trim() || DEFAULT_INTERNAL_ORGANIZATION_ID,
     internalUserId: env.INTERNAL_USER_ID?.trim() || DEFAULT_INTERNAL_USER_ID,
+    auditStorageDir: env.AUDIT_STORAGE_DIR?.trim() || './data/audit-images',
   }
 }
 

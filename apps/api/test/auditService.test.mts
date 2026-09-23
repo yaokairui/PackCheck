@@ -1,7 +1,7 @@
-import { deepStrictEqual, strictEqual } from 'node:assert/strict'
+import { deepStrictEqual, rejects, strictEqual } from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { AUDIT_REQUEST_TIMEOUT_MS, CONNECTION_TEST_TIMEOUT_MS, MAX_PROVIDER_IMAGE_BYTES, createOpenAiAuditService, type AiConfig } from '../src/auditService.ts'
+import { AUDIT_REQUEST_TIMEOUT_MS, CONNECTION_TEST_TIMEOUT_MS, MAX_PROVIDER_IMAGE_BYTES, createOpenAiAuditService, type AiConfig, type AuditReviewInput } from '../src/auditService.ts'
 
 const config: AiConfig = {
   baseUrl: 'https://provider.example/v1',
@@ -9,6 +9,74 @@ const config: AiConfig = {
   apiKey: 'server-secret',
   customInstructions: '额外检查过敏原。',
 }
+
+const reviewInput: AuditReviewInput = {
+  auditMode: 'document', salesChannel: 'unspecified',
+  extractions: [{ source: 'front.png', role: 'reference', fields: { productName: { status: 'not_found' }, specification: { status: 'not_found' }, shelfLife: { status: 'not_found' }, batchCode: { status: 'not_found' }, barcodeText: { status: 'not_found' } }, fullText: '', unreadableAreas: [] }],
+}
+
+function stageBService(result: unknown, log: (event: string, details: Record<string, unknown>) => void = () => {}) {
+  return createOpenAiAuditService(config, async () => new Response(JSON.stringify({
+    choices: [{ message: { content: JSON.stringify(result) } }],
+  }), { status: 200 }), undefined, undefined, log)
+}
+
+test('accepts a complete structured Stage B review', async () => {
+  const service = stageBService({
+    coreChecksComplete: true,
+    checks: [{ category: 'wording_suggestion', severity: 'suggestion', verificationStatus: 'confirmed', issue: '文案可进一步优化', suggestion: '使用更准确的描述' }],
+    summary: '核心检查完成',
+  })
+  const result = await service.reviewAuditExtractions(reviewInput)
+  strictEqual(result.overallStatus, 'passed')
+  strictEqual(result.checks?.[0]?.issue, '文案可进一步优化')
+})
+
+test('rejects invalid Stage B fields and reports safe field-path diagnostics', async () => {
+  const cases = [
+    { name: 'missing field', check: { category: 'unreadable', verificationStatus: 'needs_review', issue: 'private audit text' }, expected: { path: 'checks[0].severity', code: 'missing_required_field' } },
+    { name: 'wrong type', check: { category: 'unreadable', severity: 42, verificationStatus: 'needs_review', issue: 'private audit text' }, expected: { path: 'checks[0].severity', code: 'invalid_type', expectedType: 'string', actualType: 'number' } },
+    { name: 'invalid enum', check: { category: 'unreadable', severity: 'review', verificationStatus: 'uncertain', issue: 'private audit text' }, expected: { path: 'checks[0].verificationStatus', code: 'invalid_enum', allowedValues: ['confirmed', 'needs_review'], actualEnum: 'uncertain' } },
+    { name: 'unknown field', check: { category: 'unreadable', severity: 'review', verificationStatus: 'needs_review', issue: 'private audit text', unexpectedField: 'passed' }, expected: { path: 'checks[0].unexpectedField', code: 'unknown_field' } },
+  ]
+  for (const item of cases) {
+    const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = []
+    const service = stageBService({ coreChecksComplete: true, checks: [item.check] }, (event, details) => diagnostics.push({ event, details }))
+    await rejects(service.reviewAuditExtractions(reviewInput), /audit_result_parse_error/)
+    const failure = diagnostics.find(entry => entry.event === 'audit_review_parse_failure')
+    const validationErrors = failure?.details.validationErrors as Array<Record<string, unknown>> | undefined
+    deepStrictEqual(validationErrors?.[0], item.expected, item.name)
+    strictEqual(JSON.stringify(diagnostics).includes('private audit text'), false)
+  }
+})
+
+test('rejects an unknown check category and logs only its safe enum token', async () => {
+  const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = []
+  const service = stageBService({ coreChecksComplete: true, checks: [{ category: 'product_comparison', severity: 'blocking', verificationStatus: 'confirmed', issue: 'private audit text' }] }, (event, details) => diagnostics.push({ event, details }))
+  await rejects(service.reviewAuditExtractions(reviewInput), /audit_result_parse_error/)
+  const failure = diagnostics.find(entry => entry.event === 'audit_review_parse_failure')
+  const validationErrors = failure?.details.validationErrors as Array<Record<string, unknown>> | undefined
+  deepStrictEqual(validationErrors?.[0], {
+    path: 'checks[0].category',
+    code: 'invalid_enum',
+    allowedValues: ['field_mismatch', 'compliance_risk', 'missing_information', 'unreadable', 'wording_suggestion'],
+    actualEnum: 'product_comparison',
+  })
+  strictEqual(JSON.stringify(diagnostics).includes('private audit text'), false)
+})
+
+test('Stage B prompt includes a complete JSON contract and forbids markdown or extra prose', async () => {
+  let prompt = ''
+  const service = createOpenAiAuditService(config, async (_input, init) => {
+    const body = JSON.parse(String(init?.body))
+    prompt = body.messages[0].content
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ coreChecksComplete: true, checks: [] }) } }] }), { status: 200 })
+  })
+  await service.reviewAuditExtractions(reviewInput)
+  for (const required of ['"coreChecksComplete": true', '"checks": []', '"category"', '"severity"', '"verificationStatus"', '"issue"', 'field_mismatch', 'compliance_risk', 'missing_information', 'unreadable', 'wording_suggestion', 'blocking', 'review', 'suggestion', 'confirmed', 'needs_review', 'category 必须逐字使用上述 5 个英文枚举值之一', '严禁自行创造、翻译、复数化或替换 category', 'field_mismatch=审核依据与包装之间', 'compliance_risk=包装内容存在合规风险', 'missing_information=包装确实缺少应有信息', 'unreadable=图片中疑似有相关内容但无法可靠读取', 'wording_suggestion=不阻断的文案优化', '禁止 Markdown', '禁止输出额外解释文本']) {
+    strictEqual(prompt.includes(required), true, `prompt must include ${required}`)
+  }
+})
 
 test('sends the server-only AI configuration and parses structured content', async () => {
   let requestUrl = ''
@@ -36,6 +104,20 @@ test('sends the server-only AI configuration and parses structured content', asy
   strictEqual(body.max_tokens, 16_000)
   strictEqual(body.messages[0].content[0].text.includes('额外检查过敏原。'), true)
   strictEqual(body.messages[0].content[1].image_url.url, 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwMwUE8CAK6yX6E3ZoDjAAAAAElFTkSuQmCC')
+})
+
+test('ignores a provider-supplied score and scores an incomplete empty result on the server', async () => {
+  const service = createOpenAiAuditService(config, async () => new Response(JSON.stringify({
+    choices: [{ message: { content: JSON.stringify({ score: 100, checks: [], coreChecksComplete: false, summary: '检查未完成' }) } }],
+  }), { status: 200 }))
+  const result = await service.reviewAuditExtractions({
+    auditMode: 'document', salesChannel: 'unspecified',
+    extractions: [{ source: 'front.png', role: 'reference', fields: { productName: { status: 'not_found' }, specification: { status: 'not_found' }, shelfLife: { status: 'not_found' }, batchCode: { status: 'not_found' }, barcodeText: { status: 'not_found' } }, fullText: '', unreadableAreas: [] }],
+  })
+  strictEqual(result.overallStatus, 'needs_review')
+  strictEqual(result.coreChecksComplete, false)
+  strictEqual(result.score?.score, 79)
+  strictEqual(result.score?.rawScore, 100)
 })
 
 test('logs only image size metadata before sending a small image to the provider', async () => {

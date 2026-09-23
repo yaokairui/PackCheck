@@ -6,6 +6,7 @@ export interface AuditInput {
 
 export type AuditMode = 'document' | 'comparison'
 export type SalesChannel = 'online' | 'offline' | 'unspecified'
+export type AuditLifecyclePhase = 'created' | 'recognition' | 'review' | 'completed' | 'failed' | 'interrupted'
 
 export interface AuditSourceFile {
   imageBase64: string
@@ -31,6 +32,8 @@ export interface AuditResponse {
 
 export interface AuditTaskResponse extends AuditResponse {
   batchId?: string
+  status?: 'pending'
+  fileCount?: number
 }
 
 export interface AuditGateway {

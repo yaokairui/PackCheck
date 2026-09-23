@@ -54,6 +54,7 @@ export interface AuditResult {
   checks?: AuditCheckResult[]
   coreChecksComplete?: boolean
   summary?: string
+  score?: AuditScoreResult
 }
 
 function cleanJsonText(value: string): string {
@@ -158,8 +159,10 @@ export function parseAuditResult(input: unknown): AuditResult {
       : asText(data.rawResponse)
   )
 
-  const coreChecksComplete = data.coreChecksComplete === true
+  const coreChecksComplete = typeof data.coreChecksComplete === 'boolean' ? data.coreChecksComplete : undefined
   const overallStatus = checks ? calculateOverallStatus({ overallStatus: data.overallStatus as AuditOverallStatus, coreChecksComplete, checks }) : undefined
   const summary = asText(data.summary)
-  return { violations, suggestions, correctedText, fallbackText, ...(summary ? { summary } : {}), ...(checks ? { checks, coreChecksComplete, overallStatus } : {}) }
+  const score = data.score && typeof data.score === 'object' ? data.score as AuditScoreResult : undefined
+  return { violations, suggestions, correctedText, fallbackText, ...(summary ? { summary } : {}), ...(score ? { score } : {}), ...(checks ? { checks, ...(coreChecksComplete === undefined ? {} : { coreChecksComplete }), overallStatus } : {}) }
 }
+import type { AuditScoreResult } from './auditScore.ts'

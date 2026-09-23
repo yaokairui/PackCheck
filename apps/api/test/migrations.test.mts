@@ -91,7 +91,7 @@ test('records each successful migration in a transaction', async () => {
   strictEqual(calls[0], 'BEGIN')
   match(calls[1], /CREATE TABLE IF NOT EXISTS schema_migrations/i)
   strictEqual(calls.at(-1), 'RELEASE')
-  strictEqual(calls.filter((call) => call.startsWith('INSERT INTO schema_migrations')).length, 5)
+  strictEqual(calls.filter((call) => call.startsWith('INSERT INTO schema_migrations')).length, 6)
 })
 
 test('rolls back and records no migration when SQL fails', async () => {

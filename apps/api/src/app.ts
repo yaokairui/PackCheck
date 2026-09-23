@@ -7,6 +7,7 @@ import type { AuditTaskInput as StoredAuditTaskInput } from './auditHistory.ts'
 import { AUDIT_FEEDBACK_ERROR_TYPES, type AuditFeedbackStore } from './auditFeedback.ts'
 import type { AuditHistoryListOptions, AuditHistoryStatusFilter, AuditTaskHistoryListOptions, AuditTaskHistoryStatusFilter, AuditHistoryStore } from './auditHistory.ts'
 import type { RuleInput, RulePatch, RuleStore } from './rules.ts'
+import { readAuditImage, storeAuditImage } from './auditImageStorage.ts'
 
 export const MAX_AUDIT_IMAGE_BYTES = 30 * 1024 * 1024
 export const MAX_IMAGE_BASE64_LENGTH = Math.ceil(MAX_AUDIT_IMAGE_BYTES / 3) * 4
@@ -58,6 +59,7 @@ export interface AppDependencies {
   feedback?: AuditFeedbackStore
   rules?: RuleStore
   corsOrigin?: string
+  auditStorageDir?: string
 }
 
 export async function createApp(deps: AppDependencies): Promise<FastifyInstance> {
@@ -184,40 +186,56 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
       const productName = typeof task.productName === 'string' ? task.productName.trim() || undefined : undefined
       const customerName = typeof task.customerName === 'string' ? task.customerName.trim() || undefined : undefined
       if (!deps.audit?.extractAuditImage || !deps.audit.reviewAuditExtractions || !deps.history?.recordTask || !deps.history.markTaskProcessing || !deps.history.markItemProcessing || !deps.history.saveItemExtraction || !deps.history.completeTask || !deps.history.failTask || !deps.history.failTaskAndRemainingItems) return reply.code(503).send({ success: false, error: 'Audit task processing unavailable' })
+      const auditService = deps.audit!
+      const historyStore = deps.history!
+      const extractAuditImage = auditService.extractAuditImage!
+      const reviewAuditExtractions = auditService.reviewAuditExtractions!
+      const recordTask = historyStore.recordTask!
+      const markTaskProcessing = historyStore.markTaskProcessing!
+      const markItemProcessing = historyStore.markItemProcessing!
+      const saveItemExtraction = historyStore.saveItemExtraction!
+      const completeTask = historyStore.completeTask!
+      const failTask = historyStore.failTask!
+      const failTaskAndRemainingItems = historyStore.failTaskAndRemainingItems!
       let history: Awaited<ReturnType<NonNullable<typeof deps.history.recordTask>>>
       try {
-        history = await deps.history.recordTask({ auditMode, productName, customerName, salesChannel, files, response: { success: true, data: {} } })
+        const storedFiles = deps.auditStorageDir ? await Promise.all(validated.map(async (item, index) => ({ ...files[index], ...(await storeAuditImage(deps.auditStorageDir!, Buffer.from(item.validated!.imageBase64, 'base64'))) }))) : files
+        history = await recordTask({ auditMode, productName, customerName, salesChannel, files: storedFiles, response: { success: true, data: {} } })
       } catch { return reply.code(500).send({ success: false, error: 'Audit task persistence failed' }) }
-      try {
-        await deps.history.markTaskProcessing(history.batchId)
+      void (async () => {
+        try {
+        await markTaskProcessing(history.batchId)
         const extractions: AuditExtraction[] = []
         for (const identity of history.items) {
           const item = validated[identity.inputIndex]
           if (!item || item.inputRole !== identity.inputRole) throw new Error('task_input_mapping_error')
-          await deps.history.markItemProcessing(identity.id)
+          await markItemProcessing(identity.id)
           try {
-            const extraction = await deps.audit.extractAuditImage({ imageBase64: item.validated!.imageBase64, mimeType: item.validated!.detectedMimeType, originalFilename: item.validated!.originalFilename, role: identity.inputRole })
-            await deps.history.saveItemExtraction(identity.id, extraction)
+            const extraction = await extractAuditImage({ imageBase64: item.validated!.imageBase64, mimeType: item.validated!.detectedMimeType, originalFilename: item.validated!.originalFilename, role: identity.inputRole })
+            await saveItemExtraction(identity.id, extraction)
             extractions.push(extraction)
           } catch (error) {
             const safeError = error instanceof Error ? error.message : 'request_error'
-            await deps.history.failTaskAndRemainingItems(history.batchId, identity.id, safeError)
-            return reply.code(502).send({ success: false, error: 'Audit image extraction failed', batchId: history.batchId })
+            await failTaskAndRemainingItems(history.batchId, identity.id, safeError)
+            return
           }
         }
         try {
-          const result = await deps.audit.reviewAuditExtractions({ auditMode, productName, customerName, salesChannel, extractions })
+          await historyStore.setTaskReview?.(history.batchId)
+          const result = await reviewAuditExtractions({ auditMode, productName, customerName, salesChannel, extractions })
           if (result.overallStatus !== 'passed' && result.overallStatus !== 'needs_review' && result.overallStatus !== 'blocked') throw new Error('audit_result_parse_error')
-          await deps.history.completeTask(history.batchId, result, result.overallStatus)
-          return reply.code(200).send({ success: true, historyId: history.id, batchId: history.batchId, data: result })
+          await completeTask(history.batchId, result, result.overallStatus)
+          return
         } catch (error) {
-          await deps.history.failTask(history.batchId, error instanceof Error ? error.message : 'audit_result_parse_error')
-          return reply.code(502).send({ success: false, error: 'Audit review failed', batchId: history.batchId })
+          await failTask(history.batchId, error instanceof Error ? error.message : 'audit_result_parse_error')
+          return
         }
       } catch (error) {
-        try { await deps.history.failTask(history.batchId, 'internal_error') } catch { /* Preserve the safe HTTP response. */ }
-        return reply.code(500).send({ success: false, error: 'Audit task processing failed', batchId: history.batchId })
+        try { await failTask(history.batchId, 'internal_error') } catch { /* Preserve the safe HTTP response. */ }
+        return
       }
+      })()
+      return reply.code(202).send({ success: true, batchId: history.batchId, status: 'pending', fileCount: files.length })
     }
     const imageBase64 = typeof input.imageBase64 === 'string' ? input.imageBase64.trim() : ''
     const mimeType = typeof input.mimeType === 'string' ? input.mimeType.trim().toLowerCase() : ''
@@ -281,6 +299,32 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
     if (!id || id.length > 100) return reply.code(400).send({ success: false, error: 'Invalid audit task id' })
     const task = await deps.history.getTask(id)
     return task ? reply.code(200).send({ success: true, data: task }) : reply.code(404).send({ success: false, error: 'Audit task not found' })
+  })
+
+  app.patch('/api/audit-tasks/:id', async (request, reply) => {
+    if (!deps.history?.patchTaskDisplayName) return reply.code(503).send({ success: false, error: 'Audit task history unavailable' })
+    const { id } = request.params as { id?: string }; const body = request.body
+    if (!id || id.length > 100 || !body || typeof body !== 'object') return reply.code(400).send({ success: false, error: 'Invalid audit task input' })
+    const input = body as Record<string, unknown>
+    if (Object.keys(input).some(key => key !== 'productName')) return reply.code(400).send({ success: false, error: 'Only product name can be edited' })
+    if (input.productName !== null && typeof input.productName !== 'string') return reply.code(400).send({ success: false, error: 'Invalid product name' })
+    const value = typeof input.productName === 'string' ? input.productName.trim() : null
+    if (value && value.length > 200) return reply.code(400).send({ success: false, error: 'Product name is too long' })
+    const task = await deps.history.patchTaskDisplayName(id, value || null)
+    return task ? reply.code(200).send({ success: true, data: task }) : reply.code(404).send({ success: false, error: 'Audit task not found' })
+  })
+
+  app.get('/api/audit-tasks/:batchId/items/:itemId/:kind', async (request, reply) => {
+    if (!deps.history?.getTask || !deps.auditStorageDir) return reply.code(503).send({ success: false, error: 'Audit image storage unavailable' })
+    const { batchId, itemId, kind } = request.params as { batchId?: string; itemId?: string; kind?: string }
+    if (kind !== 'image' && kind !== 'thumbnail') return reply.code(404).send({ success: false, error: 'Image not found' })
+    const task = await deps.history.getTask(batchId ?? ''); const item = task?.items.find(value => value.id === itemId)
+    if (!item || !item.imageAvailable) return reply.code(404).send({ success: false, error: 'Image not found' })
+    const keys = await deps.history.getImageKeys?.(itemId!)
+    const key = kind === 'thumbnail' ? keys?.thumbnailStorageKey : keys?.storageKey
+    if (!key) return reply.code(404).send({ success: false, error: 'Image not found' })
+    const bytes = await readAuditImage(deps.auditStorageDir, key)
+    return bytes ? reply.type(kind === 'thumbnail' ? 'image/jpeg' : item.mediaType).header('Cache-Control', 'private, max-age=3600').send(bytes) : reply.code(404).send({ success: false, error: 'Image not found' })
   })
 
   app.get('/api/audits', async (request, reply) => {
