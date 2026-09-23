@@ -38,7 +38,7 @@ services:
       context: .
       dockerfile: Dockerfile.web
     ports:
-      - "80:80"
+      - "8080:80"
     depends_on:
       packcheck-api:
         condition: service_started
