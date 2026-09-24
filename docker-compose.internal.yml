@@ -25,6 +25,12 @@ services:
       AI_API_KEY: ${AI_API_KEY:?set AI_API_KEY}
       CORS_ORIGIN: "http://localhost,${CORS_ORIGIN:-http://localhost:5173}"
       AUDIT_STORAGE_DIR: /var/lib/packcheck/audit-images
+      # First-admin bootstrap: set these, start once, log in, then delete them and restart.
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-14}
     ports:
       - "4310:4310"
     volumes:

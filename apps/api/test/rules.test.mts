@@ -1,7 +1,7 @@
 import { deepStrictEqual, strictEqual } from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createApp } from '../src/app.ts'
+import { createTestApp } from './helpers/testApp.mts'
 import type { RuleRecord, RuleStore } from '../src/rules.ts'
 
 const rule: RuleRecord = {
@@ -21,7 +21,7 @@ function createStore(): RuleStore {
 }
 
 test('serves, creates and updates shared rules with optimistic concurrency', async () => {
-  const app = await createApp({ checkDatabase: async () => true, rules: createStore() })
+  const app = await createTestApp({ checkDatabase: async () => true, rules: createStore() })
   try {
     const list = await app.inject({ method: 'GET', url: '/api/rules' })
     strictEqual(list.statusCode, 200)
@@ -49,7 +49,7 @@ test('serves, creates and updates shared rules with optimistic concurrency', asy
 })
 
 test('returns 409 when the rule version is stale', async () => {
-  const app = await createApp({
+  const app = await createTestApp({
     checkDatabase: async () => true,
     rules: { ...createStore(), update: async () => ({ conflict: true as const }) },
   })

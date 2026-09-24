@@ -60,7 +60,7 @@ curl http://localhost:4310/api/health
 
 内部试用可让 React/Electron 只把图片审核输入发送到 PackCheck API，由 API 服务端读取 AI 配置并调用 OpenAI 兼容服务。AI Key 只放在 API 进程环境变量 `AI_API_KEY` 中；不要把它放入 `VITE_*` 变量、浏览器 localStorage 或 renderer 配置。
 
-该接口当前未提供认证或限流，且服务默认监听 `0.0.0.0`，因此只能用于受控内网/本机内部试用，严禁直接暴露到公网。上线前必须补充认证、授权、限流和部署边界。跨源开发请求只允许 `CORS_ORIGIN`（默认 `http://localhost:5173`），不会启用 wildcard 或 credentials。
+该接口要求登录后使用：所有业务路由都在服务端校验会话 Cookie，未登录返回 401。`/api/auth/` 另有基础速率限制。服务默认监听 `0.0.0.0`，对外只应通过 Nginx 发布，不要直接暴露到公网。跨源开发请求只允许 `CORS_ORIGIN`（默认 `http://localhost:5173`），不会启用 wildcard 或 credentials；注意 CORS 不是认证，不带 `Origin` 头的请求会跳过它。
 
 复制 `.env.example` 后启动数据库与 API，再用 server 模式启动前端：
 
@@ -70,8 +70,10 @@ docker compose -f docker-compose.dev.yml up -d
 npm run dev:api
 
 # 另一个终端
-VITE_AUDIT_MODE=server VITE_API_URL=http://localhost:4310 npm run dev
+VITE_AUDIT_MODE=server VITE_API_URL=/api npm run dev
 ```
+
+`VITE_API_URL=/api` 是必须的：登录用的是同源 Cookie，Vite 开发服务器已配置把 `/api` 代理到 `http://localhost:4310`（可用 `DEV_API_TARGET` 改端口）。首次启动前在 `.env` 里设置 `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` 引导出第一个管理员账号，本机 http 预览还需要 `COOKIE_SECURE=false`。详见 `INTERNAL_DEPLOYMENT.md`。
 
 服务端审核接口是 `POST /api/audits`，请求体为小型 JSON（无 multipart 依赖）：
 
@@ -79,9 +81,9 @@ VITE_AUDIT_MODE=server VITE_API_URL=http://localhost:4310 npm run dev
 {"imageBase64":"<base64>","mimeType":"image/png"}
 ```
 
-`imageBase64` 必须是非空、合法且不超过 10 MiB 的 base64 字符串；整个 JSON 请求体限制为 12 MiB。当前允许 `image/png`、`image/jpeg`、`image/jpg`、`image/webp` 和 `image/gif`。成功和失败均返回现有 `{success,data,error}` 形状。API 会使用环境变量 `AI_BASE_URL`、`AI_MODEL`、`AI_API_KEY` 及可选的 `AI_CUSTOM_INSTRUCTIONS`，并复用项目内置审核规则与结果解析。legacy gateway 仍保留，供非 server 模式的明确开发回退使用。
+`imageBase64` 必须是非空、合法的 base64 字符串：解码后的单张图片不超过 30 MiB（编码字符串上限 40 MiB），整个 JSON 请求体不超过 48 MiB。任务审核最多 12 个文件，且总请求仍受 48 MiB 限制。当前允许 `image/png`、`image/jpeg`、`image/jpg`、`image/webp` 和 `image/gif`。成功和失败均返回现有 `{success,data,error}` 形状。API 会使用环境变量 `AI_BASE_URL`、`AI_MODEL`、`AI_API_KEY` 及可选的 `AI_CUSTOM_INSTRUCTIONS`，并复用项目内置审核规则与结果解析。legacy gateway 仍保留，供非 server 模式的明确开发回退使用。
 
-server 模式下，每次审核会在 PostgreSQL 中保存一条共享历史（一个请求对应一个 batch/item），包括文件名、类型、大小、状态、审核结果和错误信息；失败请求也会被记录。`GET /api/audits?page=1&pageSize=20&search=文件名&status=completed` 返回历史列表，`GET /api/audits/:id` 返回详情，客户端的“共享审核历史”区域可刷新、按文件名搜索并按状态筛选。内部试用阶段使用 `.env` 中固定的 `INTERNAL_ORGANIZATION_ID` 和 `INTERNAL_USER_ID`，由迁移自动建立内部组织/用户，尚未接入登录鉴权；原始图片暂不保存，仅保存审核结果和元数据。不要把当前 API 直接暴露到公网。
+server 模式下，每次审核会在 PostgreSQL 中保存一条历史（一个请求对应一个 batch/item），包括文件名、类型、大小、状态、审核结果和错误信息；失败请求也会被记录。`GET /api/audits?page=1&pageSize=20&search=文件名&status=completed` 返回历史列表，`GET /api/audits/:id` 返回详情，客户端的审核历史区域可刷新、按文件名搜索并按状态筛选。历史按登录用户隔离：普通用户只能看到自己提交的记录，管理员可看到全部（列表带提交人）。所有记录仍归属 `.env` 中 `INTERNAL_ORGANIZATION_ID` 指定的那一个组织（内部试用只用一个组织，不做多租户）。新任务接收的原图会持久化到 `AUDIT_STORAGE_DIR`，并尽力生成缩略图；当前没有应用级存储配额或自动清理策略。不要把当前 API 直接暴露到公网。
 
 ## 使用说明
 

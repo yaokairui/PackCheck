@@ -240,7 +240,7 @@ deploy/
 
 - 删除生产网页版直连 AI 的路径；AI Base URL、Key 和模型只存在于 API 环境变量或服务器密钥配置。
 - 不把密钥、密码、会话令牌、完整模型响应写入普通日志。
-- 密码使用成熟库提供的 Argon2id 或 bcrypt 哈希，不自行实现密码学。
+- 密码使用成熟的密钥派生函数哈希，不自行实现密码学：当前采用 Node 内置 `crypto.scrypt`（自描述格式 `scrypt$N$r$p$salt$hash`，便于日后增加 Argon2id 分支）。不选 Argon2id/bcrypt 库的原因是二者都需要原生编译，会让 `node:24-alpine` 的 `npm ci` 和以 `--ignore-scripts` 安装依赖的开发机失败，而本项目的登录频次用不到更硬的内存参数。
 - 所有生产请求使用 HTTPS。
 - 对登录和审核接口进行基础速率限制。
 - API 校验请求体、文件签名、大小和数据库枚举值。

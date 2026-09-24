@@ -18,13 +18,16 @@ interface TaskHistoryPageProps {
   search: string
   status: TaskHistoryStatus
   loading: boolean
+  isAdmin: boolean
+  scope: 'all' | 'mine'
   onSearchChange: (value: string) => void
   onStatusChange: (value: TaskHistoryStatus) => void
+  onScopeChange: (value: 'all' | 'mine') => void
   onRefresh: () => void
   onView: (batchId: string) => void
 }
 
-export function TaskHistoryPage({ items, error, search, status, loading, onSearchChange, onStatusChange, onRefresh, onView }: TaskHistoryPageProps) {
+export function TaskHistoryPage({ items, error, search, status, loading, isAdmin, scope, onSearchChange, onStatusChange, onScopeChange, onRefresh, onView }: TaskHistoryPageProps) {
   const [thumbnailErrors, setThumbnailErrors] = useState<Record<string, boolean>>({})
   const exportCsv = () => {
     if (items.length === 0) return
@@ -57,9 +60,11 @@ export function TaskHistoryPage({ items, error, search, status, loading, onSearc
         <select value={status} onChange={event => onStatusChange(event.target.value as TaskHistoryStatus)} className="h-9 rounded-md border px-3 text-sm">
           <option value="all">全部</option><option value="pending">待处理</option><option value="processing">审核中</option><option value="completed">已完成</option><option value="failed">系统失败</option>
         </select>
+        {/* Only administrators can widen beyond their own rows; the API narrows everyone else. */}
+        {isAdmin && <label className="inline-flex h-9 cursor-pointer items-center gap-2 text-sm text-slate-700"><input type="checkbox" className="size-4 accent-indigo-600" checked={scope === 'mine'} onChange={event => onScopeChange(event.target.checked ? 'mine' : 'all')} />只看自己提交的</label>}
       </div>
       {error ? <div className="m-5 rounded border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error}</div> : loading ? <div className="p-12 text-center text-sm text-slate-500">正在加载任务历史…</div> : !items.length ? <div className="p-12 text-center text-sm text-slate-500">暂无审核任务</div> : <Table>
-        <TableHeader><TableRow><TableHead>产品 / 客户</TableHead><TableHead>模式</TableHead><TableHead>系统状态</TableHead><TableHead>审核结果</TableHead><TableHead>文件</TableHead><TableHead>渠道</TableHead><TableHead>创建时间</TableHead><TableHead /></TableRow></TableHeader>
+        <TableHeader><TableRow><TableHead>产品 / 客户</TableHead><TableHead>模式</TableHead><TableHead>系统状态</TableHead><TableHead>审核结果</TableHead><TableHead>文件</TableHead><TableHead>渠道</TableHead>{isAdmin && scope === 'all' && <TableHead>提交人</TableHead>}<TableHead>创建时间</TableHead><TableHead><span className="sr-only">操作</span></TableHead></TableRow></TableHeader>
         <TableBody>{items.map(item => <TableRow key={item.batchId}>
           <TableCell><div className="flex items-center gap-2">{historyThumbnailState(item, Boolean(thumbnailErrors[item.batchId])) === 'available' ? <img src={item.thumbnailUrl} alt="" className="size-10 rounded object-cover" onError={() => setThumbnailErrors(value => ({ ...value, [item.batchId]: true }))} /> : <div className="flex size-10 items-center justify-center rounded bg-slate-100 text-center text-[10px] text-slate-500">缩略图不可用</div>}<div><div className="font-medium">{item.productName || '—'}</div><div className="text-xs text-slate-500">{item.customerName || '—'}</div></div></div></TableCell>
           <TableCell>{taskModeLabel(item.auditMode)}</TableCell>
@@ -67,6 +72,7 @@ export function TaskHistoryPage({ items, error, search, status, loading, onSearc
           <TableCell><Badge className={item.reviewStatus === 'blocked' ? 'border-red-200 bg-red-50 text-red-700' : ''}>{taskReviewLabel(item.reviewStatus)}</Badge></TableCell>
           <TableCell>{item.fileCount}</TableCell>
           <TableCell>{taskChannelLabel(item.salesChannel)}</TableCell>
+          {isAdmin && scope === 'all' && <TableCell>{item.owner?.displayName || '—'}</TableCell>}
           <TableCell>{new Date(item.createdAt).toLocaleString()}</TableCell>
           <TableCell><Button variant="ghost" size="sm" onClick={() => onView(item.batchId)}><Eye className="size-4" />查看</Button></TableCell>
         </TableRow>)}</TableBody>

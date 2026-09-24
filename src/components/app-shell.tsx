@@ -1,28 +1,41 @@
-import { ClipboardCheck, History, LibraryBig, Settings as SettingsIcon, ShieldCheck } from 'lucide-react'
+import { ClipboardCheck, History, LibraryBig, LogOut, Settings as SettingsIcon, ShieldCheck, UserCog } from 'lucide-react'
 import type { ReactNode } from 'react'
+import type { SessionUser } from '@/authApi'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-export type AppPage = 'audit' | 'history' | 'rules'
+export type AppPage = 'audit' | 'history' | 'rules' | 'admin'
 
 interface AppShellProps {
   activePage: AppPage
   onPageChange: (page: AppPage) => void
   serverMode: boolean
   onOpenSettings: () => void
+  /** Null in legacy local mode, where there is no account. */
+  user?: SessionUser | null
+  onSignOut?: () => void
   children: ReactNode
 }
 
-export function AppShell({ activePage, onPageChange, serverMode, onOpenSettings, children }: AppShellProps) {
+export function AppShell({ activePage, onPageChange, serverMode, onOpenSettings, user, onSignOut, children }: AppShellProps) {
+  // The shared rule library is the company's compliance know-how, so in server mode only
+  // administrators may open it. Legacy local mode edits the user's own local rules.
+  const canManageRules = !serverMode || user?.role === 'admin' || user?.role === 'owner'
   const items = [
     { id: 'audit' as const, label: '审核工作台', icon: ClipboardCheck },
     ...(serverMode ? [{ id: 'history' as const, label: '审核历史', icon: History }] : []),
-    { id: 'rules' as const, label: serverMode ? '共享规则' : '审核规则', icon: LibraryBig },
+    ...(canManageRules ? [{ id: 'rules' as const, label: serverMode ? '共享规则' : '审核规则', icon: LibraryBig }] : []),
+    ...(serverMode && canManageRules ? [{ id: 'admin' as const, label: '账号管理', icon: UserCog }] : []),
   ]
   return <div className="min-h-screen bg-slate-50 text-slate-900">
     <header className="fixed inset-x-0 top-0 z-30 flex h-14 items-center border-b border-slate-200 bg-white px-5">
       <div className="flex items-center gap-3"><div className="flex size-8 items-center justify-center rounded-lg bg-indigo-600 text-white"><ShieldCheck className="size-4" aria-hidden="true" /></div><div><div className="text-sm font-semibold leading-tight">PackCheck</div><div className="text-[11px] text-slate-500">包装合规审核</div></div></div>
-      <div className="ml-auto flex items-center gap-3"><span className="inline-flex items-center gap-2 text-xs text-slate-500"><span className="size-2 rounded-full bg-emerald-500" />{serverMode ? '企业服务模式' : '本地模式'}</span>{!serverMode && <Button variant="ghost" size="icon" onClick={onOpenSettings} aria-label="打开 API 设置"><SettingsIcon className="size-4" aria-hidden="true" /></Button>}</div>
+      <div className="ml-auto flex items-center gap-3">
+        <span className="inline-flex items-center gap-2 text-xs text-slate-500"><span className="size-2 rounded-full bg-emerald-500" />{serverMode ? '企业服务模式' : '本地模式'}</span>
+        {serverMode && user && <span className="max-w-56 truncate text-xs text-slate-500" title={user.email}>{user.displayName}</span>}
+        {serverMode && onSignOut && <Button variant="ghost" size="icon" onClick={onSignOut} aria-label="退出登录"><LogOut className="size-4" aria-hidden="true" /></Button>}
+        {!serverMode && <Button variant="ghost" size="icon" onClick={onOpenSettings} aria-label="打开 API 设置"><SettingsIcon className="size-4" aria-hidden="true" /></Button>}
+      </div>
     </header>
     <aside className="fixed bottom-0 left-0 top-14 z-20 w-52 border-r border-slate-200 bg-white p-3">
       <nav aria-label="主导航" className="space-y-1">

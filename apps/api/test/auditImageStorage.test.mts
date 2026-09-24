@@ -27,8 +27,9 @@ test('prepareAuditStorage fails clearly when the configured path is not a direct
   try { await writeFile(file, 'x'); await rejects(() => prepareAuditStorage(file)) } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-test('prepareAuditStorage fails when the configured storage path cannot be written', async () => {
-  await rejects(() => prepareAuditStorage('/dev/null/packcheck-audit-images'))
+test('prepareAuditStorage fails when a file blocks its configured storage path', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'packcheck-images-')); const parent = join(root, 'storage-parent')
+  try { await writeFile(parent, 'x'); await rejects(() => prepareAuditStorage(join(parent, 'audit-images'))) } finally { await rm(root, { recursive: true, force: true }) }
 })
 
 test('persists a JPEG thumbnail at or below 320 pixels and leaves malformed originals without a derivative', async () => {
@@ -49,16 +50,26 @@ test('orphan diagnostic is non-destructive and ignores temporary files', async (
   try { await writeFile(join(root, 'referenced.bin'), 'x'); await writeFile(join(root, 'orphan.bin'), 'y'); await writeFile(join(root, 'orphan.bin.tmp'), 'z'); strictEqual((await findOrphanAuditFiles(root, ['referenced.bin'])).join(','), 'orphan.bin'); strictEqual((await readAuditImage(root, 'orphan.bin'))?.toString(), 'y') } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-test('rejects storage keys that resolve outside the audit storage directory', async () => {
+test('rejects storage keys that resolve outside the audit storage directory', async t => {
   const root = await mkdtemp(join(tmpdir(), 'packcheck-images-'))
   const outside = join(tmpdir(), `packcheck-outside-${Date.now()}`)
   try {
     await writeFile(outside, 'outside-secret')
-    await symlink(outside, join(root, 'linked-image'))
     for (const key of ['../' + outside.split('/').at(-1), outside, 'nested/file.bin', '..\\outside.bin']) {
       strictEqual(await readAuditImage(root, key), null)
     }
-    strictEqual(await readAuditImage(root, 'linked-image'), null)
+    await t.test('rejects a symbolic-link escape when links are permitted', async t => {
+      try {
+        await symlink(outside, join(root, 'linked-image'))
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+          t.skip('symbolic links require elevated Windows permissions')
+          return
+        }
+        throw error
+      }
+      strictEqual(await readAuditImage(root, 'linked-image'), null)
+    })
   } finally {
     await rm(root, { recursive: true, force: true })
     await rm(outside, { force: true })

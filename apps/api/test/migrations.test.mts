@@ -1,5 +1,5 @@
 import { match, strictEqual } from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 
 import { runMigrations } from '../src/migrations.ts'
@@ -91,7 +91,12 @@ test('records each successful migration in a transaction', async () => {
   strictEqual(calls[0], 'BEGIN')
   match(calls[1], /CREATE TABLE IF NOT EXISTS schema_migrations/i)
   strictEqual(calls.at(-1), 'RELEASE')
-  strictEqual(calls.filter((call) => call.startsWith('INSERT INTO schema_migrations')).length, 6)
+  // Derived from the directory with the same predicate the runner uses, so adding a migration file
+  // does not require editing this assertion.
+  const expectedMigrations = (await readdir(new URL('../migrations/', import.meta.url)))
+    .filter(filename => /^\d+.*\.sql$/i.test(filename))
+    .length
+  strictEqual(calls.filter((call) => call.startsWith('INSERT INTO schema_migrations')).length, expectedMigrations)
 })
 
 test('rolls back and records no migration when SQL fails', async () => {

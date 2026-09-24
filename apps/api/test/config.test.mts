@@ -8,8 +8,26 @@ test('loads API port and database URL from environment', () => {
     port: 4310,
     databaseUrl: 'postgres://local/test',
     internalOrganizationId: '00000000-0000-0000-0000-000000000001',
-    internalUserId: '00000000-0000-0000-0000-000000000002',
+    seedAdminUserId: '00000000-0000-0000-0000-000000000002',
     auditStorageDir: './data/audit-images',
+    sessionTtlDays: 14,
+    cookieSecure: true,
+  })
+})
+
+test('defaults are safe for a public host and can be relaxed for local http', () => {
+  strictEqual(loadApiConfig({ DATABASE_URL: 'postgres://local/test', COOKIE_SECURE: 'false' }).cookieSecure, false)
+  strictEqual(loadApiConfig({ DATABASE_URL: 'postgres://local/test', SESSION_TTL_DAYS: '3' }).sessionTtlDays, 3)
+  throws(() => loadApiConfig({ DATABASE_URL: 'postgres://local/test', SESSION_TTL_DAYS: '0' }), /SESSION_TTL_DAYS/)
+  throws(() => loadApiConfig({ DATABASE_URL: 'postgres://local/test', SESSION_TTL_DAYS: 'many' }), /SESSION_TTL_DAYS/)
+})
+
+test('only exposes bootstrap credentials when both are configured', () => {
+  strictEqual(loadApiConfig({ DATABASE_URL: 'postgres://local/test' }).bootstrapAdmin, undefined)
+  strictEqual(loadApiConfig({ DATABASE_URL: 'postgres://local/test', BOOTSTRAP_ADMIN_EMAIL: 'a@b.c' }).bootstrapAdmin, undefined)
+  deepStrictEqual(loadApiConfig({ DATABASE_URL: 'postgres://local/test', BOOTSTRAP_ADMIN_EMAIL: ' a@b.c ', BOOTSTRAP_ADMIN_PASSWORD: 'long-enough-secret' }).bootstrapAdmin, {
+    email: 'a@b.c',
+    password: 'long-enough-secret',
   })
 })
 

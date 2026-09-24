@@ -13,6 +13,9 @@ import { TaskAuditWorkbench } from './components/audit/task-audit-workbench'
 import { TaskHistoryPage } from './components/history/task-history-page'
 import { TaskHistoryDetail } from './components/history/task-history-detail'
 import { RulesPage } from './components/rules/rules-page'
+import { AdminPage } from './components/admin/admin-page'
+import { SessionSplash, SessionUnavailable, useAuthSession } from './components/auth/auth-gate'
+import { LoginScreen } from './components/auth/login-screen'
 import { friendlyUiError } from './uiError'
 import { validateAiConfig } from './aiConfigValidation'
 
@@ -31,15 +34,19 @@ function App() {
   const [historySearch, setHistorySearch] = useState('')
   const [taskHistory, setTaskHistory] = useState<ServerTaskHistoryItem[]>([])
   const [taskHistoryStatus, setTaskHistoryStatus] = useState<'all' | 'pending' | 'processing' | 'completed' | 'failed'>('all')
+  // Administrators default to the whole team's history; members are narrowed by the API regardless.
+  const [taskHistoryScope, setTaskHistoryScope] = useState<'all' | 'mine'>('all')
   const [taskHistoryLoading, setTaskHistoryLoading] = useState(false)
   const [taskHistoryDetail, setTaskHistoryDetail] = useState<ServerTaskHistoryDetail | null>(null)
   const [taskHistoryDetailError, setTaskHistoryDetailError] = useState<string | null>(null)
   const [taskHistoryDetailLoading, setTaskHistoryDetailLoading] = useState(false)
+  const auth = useAuthSession(isServerAuditMode)
+  const isAdmin = auth.user?.role === 'admin' || auth.user?.role === 'owner'
 
   const refreshTaskHistory = () => {
     setHistoryError(null)
     setTaskHistoryLoading(true)
-    fetchServerTaskHistory(undefined, 1, 20, { search: historySearch, ...(taskHistoryStatus === 'all' ? {} : { status: taskHistoryStatus }) })
+    fetchServerTaskHistory(undefined, 1, 20, { search: historySearch, ...(taskHistoryStatus === 'all' ? {} : { status: taskHistoryStatus }), scope: taskHistoryScope })
       .then(result => setTaskHistory(result.items))
       .catch(error => setHistoryError(friendlyUiError(error, '任务历史加载失败')))
       .finally(() => setTaskHistoryLoading(false))
@@ -64,7 +71,7 @@ function App() {
   useEffect(() => {
     if (!isServerAuditMode || activePage !== 'history') return
     refreshTaskHistory()
-  }, [activePage, historySearch, taskHistoryStatus])
+  }, [activePage, historySearch, taskHistoryStatus, taskHistoryScope])
 
   const handleSaveConfig = (config: APIConfig) => {
     if (isServerAuditMode) return
@@ -198,10 +205,19 @@ function App() {
 
   const clearImages = () => { images.forEach(image => URL.revokeObjectURL(image.preview)); setImages([]); setSelectedImageId(null) }
 
-  return <AppShell activePage={activePage} onPageChange={setActivePage} serverMode={isServerAuditMode} onOpenSettings={() => setShowSettings(true)}>
-    {activePage === 'audit' && (isServerAuditMode ? <TaskAuditWorkbench /> : <AuditWorkbench images={images} selectedId={selectedImageId} isAuditing={isAuditing} onSelectFiles={files => void handleFiles(files)} onSelect={setSelectedImageId} onAudit={() => void handleAudit()} onClear={clearImages} onSaveFeedback={undefined} onExport={undefined} />)}
-    {activePage === 'history' && isServerAuditMode && <><TaskHistoryPage items={taskHistory} error={historyError} search={historySearch} status={taskHistoryStatus} loading={taskHistoryLoading} onSearchChange={setHistorySearch} onStatusChange={setTaskHistoryStatus} onRefresh={refreshTaskHistory} onView={batchId => { setTaskHistoryDetail(null); setTaskHistoryDetailError(null); setTaskHistoryDetailLoading(true); fetchServerTaskHistoryItem(batchId).then(setTaskHistoryDetail).catch(error => setTaskHistoryDetailError(friendlyUiError(error, '任务详情加载失败'))).finally(() => setTaskHistoryDetailLoading(false)) }} /><TaskHistoryDetail item={taskHistoryDetail} loading={taskHistoryDetailLoading} error={taskHistoryDetailError} onRename={taskHistoryDetail ? name => updateServerTaskProductName(taskHistoryDetail.batchId, name).then(updated => { setTaskHistoryDetail(updated); setTaskHistory(prev => prev.map(row => row.batchId === updated.batchId ? { ...row, productName: updated.productName } : row)); return updated }) : undefined} onOpenChange={open => { if (!open) { setTaskHistoryDetail(null); setTaskHistoryDetailError(null) } }} /></>}
-    {activePage === 'rules' && <RulesPage serverMode={isServerAuditMode} currentConfig={apiConfig} onSave={handleSaveConfig} />}
+  if (isServerAuditMode && auth.status === 'loading') return <SessionSplash />
+  if (isServerAuditMode && auth.status === 'unavailable') return <SessionUnavailable onRetry={auth.retry} />
+  if (isServerAuditMode && auth.status === 'unauthenticated') return <LoginScreen onSignedIn={auth.signedIn} />
+
+  // A member who somehow ends up on an admin-only page is shown the workbench rather than a blank
+  // screen; the nav already hides the entry and the API refuses the calls regardless.
+  const page = isServerAuditMode && !isAdmin && (activePage === 'rules' || activePage === 'admin') ? 'audit' : activePage
+
+  return <AppShell activePage={page} onPageChange={setActivePage} serverMode={isServerAuditMode} onOpenSettings={() => setShowSettings(true)} user={auth.user} onSignOut={() => void auth.signOut()}>
+    {page === 'audit' && (isServerAuditMode ? <TaskAuditWorkbench /> : <AuditWorkbench images={images} selectedId={selectedImageId} isAuditing={isAuditing} onSelectFiles={files => void handleFiles(files)} onSelect={setSelectedImageId} onAudit={() => void handleAudit()} onClear={clearImages} onSaveFeedback={undefined} onExport={undefined} />)}
+    {page === 'history' && isServerAuditMode && <><TaskHistoryPage items={taskHistory} error={historyError} search={historySearch} status={taskHistoryStatus} loading={taskHistoryLoading} isAdmin={isAdmin} scope={taskHistoryScope} onScopeChange={setTaskHistoryScope} onSearchChange={setHistorySearch} onStatusChange={setTaskHistoryStatus} onRefresh={refreshTaskHistory} onView={batchId => { setTaskHistoryDetail(null); setTaskHistoryDetailError(null); setTaskHistoryDetailLoading(true); fetchServerTaskHistoryItem(batchId).then(setTaskHistoryDetail).catch(error => setTaskHistoryDetailError(friendlyUiError(error, '任务详情加载失败'))).finally(() => setTaskHistoryDetailLoading(false)) }} /><TaskHistoryDetail item={taskHistoryDetail} loading={taskHistoryDetailLoading} error={taskHistoryDetailError} onRename={taskHistoryDetail ? name => updateServerTaskProductName(taskHistoryDetail.batchId, name).then(updated => { setTaskHistoryDetail(updated); setTaskHistory(prev => prev.map(row => row.batchId === updated.batchId ? { ...row, productName: updated.productName } : row)); return updated }) : undefined} onOpenChange={open => { if (!open) { setTaskHistoryDetail(null); setTaskHistoryDetailError(null) } }} /></>}
+    {page === 'rules' && <RulesPage serverMode={isServerAuditMode} currentConfig={apiConfig} onSave={handleSaveConfig} />}
+    {page === 'admin' && isServerAuditMode && <AdminPage currentUser={auth.user} />}
     {showSettings && !isServerAuditMode && <Settings currentConfig={apiConfig} onSave={handleSaveConfig} onClose={() => setShowSettings(false)} />}
   </AppShell>
 }
