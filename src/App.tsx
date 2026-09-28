@@ -16,6 +16,7 @@ import { RulesPage } from './components/rules/rules-page'
 import { AdminPage } from './components/admin/admin-page'
 import { SessionSplash, SessionUnavailable, useAuthSession } from './components/auth/auth-gate'
 import { LoginScreen } from './components/auth/login-screen'
+import { ChangePasswordDialog } from './components/auth/change-password-dialog'
 import { friendlyUiError } from './uiError'
 import { validateAiConfig } from './aiConfigValidation'
 
@@ -29,6 +30,7 @@ function App() {
   const [selectedImageId, setSelectedImageId] = useState<string | null>(null)
   const [isAuditing, setIsAuditing] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+  const [showPasswordDialog, setShowPasswordDialog] = useState(false)
   const [apiConfig, setApiConfig] = useState<APIConfig>(DEFAULT_API_CONFIG)
   const [historyError, setHistoryError] = useState<string | null>(null)
   const [historySearch, setHistorySearch] = useState('')
@@ -213,12 +215,13 @@ function App() {
   // screen; the nav already hides the entry and the API refuses the calls regardless.
   const page = isServerAuditMode && !isAdmin && (activePage === 'rules' || activePage === 'admin') ? 'audit' : activePage
 
-  return <AppShell activePage={page} onPageChange={setActivePage} serverMode={isServerAuditMode} onOpenSettings={() => setShowSettings(true)} user={auth.user} onSignOut={() => void auth.signOut()}>
+  return <AppShell activePage={page} onPageChange={setActivePage} serverMode={isServerAuditMode} onOpenSettings={() => setShowSettings(true)} onChangePassword={() => setShowPasswordDialog(true)} user={auth.user} onSignOut={() => void auth.signOut()}>
     {page === 'audit' && (isServerAuditMode ? <TaskAuditWorkbench /> : <AuditWorkbench images={images} selectedId={selectedImageId} isAuditing={isAuditing} onSelectFiles={files => void handleFiles(files)} onSelect={setSelectedImageId} onAudit={() => void handleAudit()} onClear={clearImages} onSaveFeedback={undefined} onExport={undefined} />)}
     {page === 'history' && isServerAuditMode && <><TaskHistoryPage items={taskHistory} error={historyError} search={historySearch} status={taskHistoryStatus} loading={taskHistoryLoading} isAdmin={isAdmin} scope={taskHistoryScope} onScopeChange={setTaskHistoryScope} onSearchChange={setHistorySearch} onStatusChange={setTaskHistoryStatus} onRefresh={refreshTaskHistory} onView={batchId => { setTaskHistoryDetail(null); setTaskHistoryDetailError(null); setTaskHistoryDetailLoading(true); fetchServerTaskHistoryItem(batchId).then(setTaskHistoryDetail).catch(error => setTaskHistoryDetailError(friendlyUiError(error, '任务详情加载失败'))).finally(() => setTaskHistoryDetailLoading(false)) }} /><TaskHistoryDetail item={taskHistoryDetail} loading={taskHistoryDetailLoading} error={taskHistoryDetailError} onRename={taskHistoryDetail ? name => updateServerTaskProductName(taskHistoryDetail.batchId, name).then(updated => { setTaskHistoryDetail(updated); setTaskHistory(prev => prev.map(row => row.batchId === updated.batchId ? { ...row, productName: updated.productName } : row)); return updated }) : undefined} onOpenChange={open => { if (!open) { setTaskHistoryDetail(null); setTaskHistoryDetailError(null) } }} /></>}
     {page === 'rules' && <RulesPage serverMode={isServerAuditMode} currentConfig={apiConfig} onSave={handleSaveConfig} />}
     {page === 'admin' && isServerAuditMode && <AdminPage currentUser={auth.user} />}
     {showSettings && !isServerAuditMode && <Settings currentConfig={apiConfig} onSave={handleSaveConfig} onClose={() => setShowSettings(false)} />}
+    {isServerAuditMode && <ChangePasswordDialog open={showPasswordDialog} onOpenChange={setShowPasswordDialog} />}
   </AppShell>
 }
 

@@ -1,4 +1,4 @@
-import { ClipboardCheck, History, LibraryBig, LogOut, Settings as SettingsIcon, ShieldCheck, UserCog } from 'lucide-react'
+import { ClipboardCheck, History, KeyRound, LibraryBig, LogOut, Settings as SettingsIcon, ShieldCheck, UserCog } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { SessionUser } from '@/authApi'
 import { Button } from '@/components/ui/button'
@@ -11,13 +11,14 @@ interface AppShellProps {
   onPageChange: (page: AppPage) => void
   serverMode: boolean
   onOpenSettings: () => void
+  onChangePassword?: () => void
   /** Null in legacy local mode, where there is no account. */
   user?: SessionUser | null
   onSignOut?: () => void
   children: ReactNode
 }
 
-export function AppShell({ activePage, onPageChange, serverMode, onOpenSettings, user, onSignOut, children }: AppShellProps) {
+export function AppShell({ activePage, onPageChange, serverMode, onOpenSettings, onChangePassword, user, onSignOut, children }: AppShellProps) {
   // The shared rule library is the company's compliance know-how, so in server mode only
   // administrators may open it. Legacy local mode edits the user's own local rules.
   const canManageRules = !serverMode || user?.role === 'admin' || user?.role === 'owner'
@@ -33,6 +34,7 @@ export function AppShell({ activePage, onPageChange, serverMode, onOpenSettings,
       <div className="ml-auto flex items-center gap-3">
         <span className="inline-flex items-center gap-2 text-xs text-slate-500"><span className="size-2 rounded-full bg-emerald-500" />{serverMode ? '企业服务模式' : '本地模式'}</span>
         {serverMode && user && <span className="max-w-56 truncate text-xs text-slate-500" title={user.email}>{user.displayName}</span>}
+        {serverMode && user && onChangePassword && <Button variant="ghost" size="sm" onClick={onChangePassword}><KeyRound className="size-4" aria-hidden="true" /><span>修改密码</span></Button>}
         {serverMode && onSignOut && <Button variant="ghost" size="icon" onClick={onSignOut} aria-label="退出登录"><LogOut className="size-4" aria-hidden="true" /></Button>}
         {!serverMode && <Button variant="ghost" size="icon" onClick={onOpenSettings} aria-label="打开 API 设置"><SettingsIcon className="size-4" aria-hidden="true" /></Button>}
       </div>
