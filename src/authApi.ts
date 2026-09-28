@@ -56,7 +56,7 @@ async function request<T>(path: string, init: RequestInit = {}, options: { silen
   const response = await fetch(`${apiRoot()}${path}`, {
     ...init,
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...(init.headers ?? {}) },
+    headers: { ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(init.headers ?? {}) },
   })
   if (response.status === 204) return undefined as T
 
