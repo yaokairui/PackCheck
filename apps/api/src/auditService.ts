@@ -5,6 +5,7 @@ import type { AuditMode, SalesChannel } from '../../../src/auditContract.ts'
 import { calculateOverallStatus, parseAuditResult, type AuditResult, type AuditCheckResult } from '../../../src/auditResult.ts'
 import { reconcileBarcode, zxingBarcodeDecoder, type BarcodeDecoder } from './barcodeDecoder.ts'
 import { calculateAuditScore } from '../../../src/auditScore.ts'
+import { evidenceSourceKey, validateAuditFieldChecks, validateBlockingConfidence } from './auditFieldValidation.ts'
 
 export interface AiConfig {
   baseUrl: string
@@ -190,18 +191,53 @@ function unreadableChecks(extractions: AuditExtraction[]): AuditCheckResult[] {
 }
 
 function deterministicBarcodeMismatch(input: AuditReviewInput, checks: AuditCheckResult[]): AuditCheckResult[] {
-  const withoutProviderBarcodeMismatch = checks.filter(check => !(check.category === 'field_mismatch' && check.field === 'barcodeText'))
-  if (input.auditMode !== 'comparison') return withoutProviderBarcodeMismatch
-  const reference = input.extractions.find(item => item.role === 'reference')?.fields.barcodeText
-  const packageField = input.extractions.find(item => item.role === 'package')?.fields.barcodeText
-  if (reference?.status !== 'found') return withoutProviderBarcodeMismatch
-  const existingUnreadable = withoutProviderBarcodeMismatch.find(check => check.category === 'unreadable' && check.field === 'barcodeText' && check.expected === reference.value && check.issue === '实际包装条码未能可靠确认，请人工核对')
-  const withoutGenericBarcodeUnreadable = withoutProviderBarcodeMismatch.filter(check => !(check.category === 'unreadable' && check.field === 'barcodeText'))
-  if (packageField?.status === 'not_found' || packageField?.status === 'unreadable') {
-    return [...withoutGenericBarcodeUnreadable, existingUnreadable ?? { category: 'unreadable', field: 'barcodeText', severity: 'review', verificationStatus: 'needs_review', expected: reference.value, issue: '实际包装条码未能可靠确认，请人工核对', unreadable: true }]
+  const barcodeUnreadable = checks.filter(check => check.field === 'barcodeText' && check.category === 'unreadable')
+  const withoutProviderBarcodeChecks = checks.filter(check => check.field !== 'barcodeText')
+  if (input.auditMode !== 'comparison') return [...withoutProviderBarcodeChecks, ...barcodeUnreadable]
+  const collect = (role: AuditExtraction['role']) => input.extractions.flatMap((item, index) => {
+    if (item.role !== role) return []
+    const value = item.fields.barcodeText
+    return value.status === 'found' && value.value ? [{ source: evidenceSourceKey(item, index), value: value.value.trim() }] : []
+  })
+  const referenceValues = collect('reference')
+  const packageValues = collect('package')
+  const summarize = (values: typeof referenceValues) => {
+    const bySource = new Map<string, Set<string>>()
+    for (const item of values) {
+      const sourceValues = bySource.get(item.source) ?? new Set<string>()
+      sourceValues.add(item.value)
+      bySource.set(item.source, sourceValues)
+    }
+    const distinct = [...new Set(values.map(item => item.value))]
+    return { distinct, sourceCount: bySource.size, conflict: distinct.length > 1 || [...bySource.values()].some(sourceValues => sourceValues.size > 1) }
   }
-  if (packageField?.status !== 'found' || reference.value === packageField.value) return withoutProviderBarcodeMismatch
-  return [...withoutProviderBarcodeMismatch, { category: 'field_mismatch', field: 'barcodeText', severity: 'blocking', verificationStatus: 'confirmed', expected: reference.value, actual: packageField.value, issue: '包装条码与审核依据不一致', suggestion: '请核对并修改，使包装条码与审核依据一致' }]
+  const referenceEvidence = summarize(referenceValues)
+  const packageEvidence = summarize(packageValues)
+  const referenceDistinct = referenceEvidence.distinct
+  const packageDistinct = packageEvidence.distinct
+  const unresolved = (expected?: string, actual?: string) => ({ category: 'unreadable' as const, field: 'barcodeText', severity: 'review' as const, verificationStatus: 'needs_review' as const, ...(expected ? { expected } : {}), ...(actual ? { actual } : {}), issue: '实际包装条码未能可靠确认，请人工核对', unreadable: true })
+  if (!referenceDistinct.length) {
+    if (packageDistinct.length || barcodeUnreadable.length || checks.some(check => check.field === 'barcodeText')) {
+      return [...withoutProviderBarcodeChecks, unresolved(undefined, packageDistinct.join(' / ') || undefined)]
+    }
+    return withoutProviderBarcodeChecks
+  }
+  if (referenceEvidence.conflict || packageEvidence.conflict) return [...withoutProviderBarcodeChecks, unresolved(referenceDistinct.join(' / '), packageDistinct.join(' / '))]
+  const expected = referenceDistinct[0]
+  const packageFieldCount = input.extractions.filter(item => item.role === 'package').length
+  if (!packageDistinct.length) {
+    if (packageFieldCount) return [...withoutProviderBarcodeChecks, unresolved(expected)]
+    return [...withoutProviderBarcodeChecks, ...barcodeUnreadable]
+  }
+  const actual = packageDistinct[0]
+  if (expected === actual) return barcodeUnreadable.length
+    ? [...withoutProviderBarcodeChecks, unresolved(expected, actual)]
+    : withoutProviderBarcodeChecks
+  if (barcodeUnreadable.length) return [...withoutProviderBarcodeChecks, unresolved(expected, actual)]
+  if (referenceEvidence.sourceCount >= 2 && packageEvidence.sourceCount >= 2) {
+    return [...withoutProviderBarcodeChecks, { category: 'field_mismatch', field: 'barcodeText', severity: 'blocking', verificationStatus: 'confirmed', expected, actual, issue: '包装条码与审核依据不一致', suggestion: '请核对并修改，使包装条码与审核依据一致' }]
+  }
+  return [...withoutProviderBarcodeChecks, { category: 'field_mismatch', field: 'barcodeText', severity: 'review', verificationStatus: 'needs_review', expected, actual, issue: '审核依据或包装侧缺少多张独立图片的一致条码证据，请人工核对' }]
 }
 
 function estimateBase64Bytes(value: string): number {
@@ -364,7 +400,8 @@ export function createOpenAiAuditService(
           throw error
         }
         const additions = unreadableChecks(input.extractions).filter(extra => !parsed.checks?.some(existing => existing.category === extra.category && existing.source === extra.source && existing.field === extra.field && existing.location === extra.location))
-        const checks = deterministicBarcodeMismatch(input, [...(parsed.checks ?? []), ...additions])
+        const fieldValidatedChecks = validateAuditFieldChecks(input.extractions, [...(parsed.checks ?? []), ...additions])
+        const checks = validateBlockingConfidence(deterministicBarcodeMismatch(input, fieldValidatedChecks), input.extractions)
         const hasRequiredInputs = input.auditMode === 'document' ? input.extractions.some(item => item.role === 'reference') : input.extractions.some(item => item.role === 'reference') && input.extractions.some(item => item.role === 'package')
         const coreChecksComplete = parsed.coreChecksComplete === true && hasRequiredInputs
         const overallStatus = calculateOverallStatus({ coreChecksComplete, checks })

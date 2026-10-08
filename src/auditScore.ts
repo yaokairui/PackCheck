@@ -1,4 +1,4 @@
-import type { AuditCheckResult, AuditOverallStatus } from './auditResult.ts'
+import { calculateOverallStatus, type AuditCheckResult, type AuditOverallStatus } from './auditResult.ts'
 
 export const AUDIT_SCORE_VERSION = 'v2' as const
 export const SUGGESTION_DEDUCTION = 2
@@ -56,15 +56,22 @@ export function getEffectiveCheckGroups(checks: AuditCheckResult[]): AuditCheckD
   for (const check of checks) {
     const identity = identityFor(check)
     const existing = groups.get(identity)
-    if (existing) existing.merged.push(check)
+    if (existing) {
+      existing.merged.push(check)
+      const priority = (item: AuditCheckResult) => {
+        const kind = classification(item)
+        return kind === 'blocking' ? 2 : kind === 'uncertainty' ? 1 : 0
+      }
+      if (priority(check) > priority(existing.effective)) existing.effective = { ...check, identity }
+    }
     else groups.set(identity, { identity, effective: { ...check, identity }, merged: [] })
   }
   return [...groups.values()]
 }
 
 function classification(check: AuditCheckResult): 'blocking' | 'uncertainty' | 'suggestion' {
-  if (check.severity === 'blocking') return 'blocking'
-  if (check.severity === 'review' || check.verificationStatus === 'needs_review' || check.unreadable === true) return 'uncertainty'
+  if (check.severity === 'blocking' && check.verificationStatus === 'confirmed' && check.category !== 'unreadable' && check.unreadable !== true) return 'blocking'
+  if (check.severity === 'blocking' || check.severity === 'review' || check.verificationStatus === 'needs_review' || check.unreadable === true) return 'uncertainty'
   return 'suggestion'
 }
 
@@ -82,6 +89,7 @@ function band(score: number): AuditScoreBand {
 }
 
 export function calculateAuditScore(input: ScoreableAuditResult): AuditScoreResult {
+  const overallStatus = calculateOverallStatus({ checks: input.checks, coreChecksComplete: input.coreChecksComplete })
   const deduplicationGroups = getEffectiveCheckGroups(input.checks)
   const effectiveChecks = deduplicationGroups.map(group => group.effective)
   const counts = { blocking: 0, uncertainty: 0, suggestion: 0 }
@@ -94,9 +102,9 @@ export function calculateAuditScore(input: ScoreableAuditResult): AuditScoreResu
   }
   deductions.total = deductions.suggestion + deductions.uncertainty + deductions.blocking
   const rawScore = Math.max(0, Math.min(100, 100 - deductions.total))
-  const limit = statusLimit(input.overallStatus)
+  const limit = statusLimit(overallStatus)
   const score = Math.max(limit.min, Math.min(limit.max, rawScore))
-  return { scoreVersion: AUDIT_SCORE_VERSION, rawScore, score, band: band(score), overallStatus: input.overallStatus, effectiveChecks, counts, deductions, statusLimit: rawScore < limit.min || rawScore > limit.max ? limit : undefined, deduplication: { groups: deduplicationGroups } }
+  return { scoreVersion: AUDIT_SCORE_VERSION, rawScore, score, band: band(score), overallStatus, effectiveChecks, counts, deductions, statusLimit: rawScore < limit.min || rawScore > limit.max ? limit : undefined, deduplication: { groups: deduplicationGroups } }
 }
 
 export function isScoreableAuditResult(value: unknown): value is ScoreableAuditResult {

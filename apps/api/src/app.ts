@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
+import { createHash } from 'node:crypto'
 
 import type { AiConnectionTestResponse, ServerAuditInput, ServerAuditResponse, AuditExtractionInput, AuditReviewInput } from './auditService.ts'
 import type { AuditExtraction } from './auditExtraction.ts'
@@ -8,6 +9,7 @@ import { AUDIT_FEEDBACK_ERROR_TYPES, type AuditFeedbackStore } from './auditFeed
 import type { AuditHistoryListOptions, AuditHistoryStatusFilter, AuditTaskHistoryListOptions, AuditTaskHistoryStatusFilter, AuditHistoryStore } from './auditHistory.ts'
 import type { RuleInput, RulePatch, RuleStore } from './rules.ts'
 import { readAuditImage, storeAuditImage } from './auditImageStorage.ts'
+import { setExtractionContentFingerprint } from './auditFieldValidation.ts'
 import { normalizeEmail } from './accounts.ts'
 import { clearedSessionCookie, parseSessionCookie, serializeSessionCookie } from './cookie.ts'
 import { registerAuthGuard, requireAuth, scopeFor } from './auth.ts'
@@ -38,7 +40,7 @@ function detectedImageMimeType(imageBase64: string): string | undefined {
   return undefined
 }
 
-function validateTaskFile(value: unknown): { imageBase64: string; mimeType: string; originalFilename: string; detectedMimeType: string; fileSize: number } | undefined {
+function validateTaskFile(value: unknown): { imageBase64: string; mimeType: string; originalFilename: string; detectedMimeType: string; fileSize: number; contentFingerprint: string } | undefined {
   if (!value || typeof value !== 'object') return undefined
   const file = value as Record<string, unknown>
   const imageBase64 = typeof file.imageBase64 === 'string' ? file.imageBase64.trim() : ''
@@ -47,7 +49,8 @@ function validateTaskFile(value: unknown): { imageBase64: string; mimeType: stri
   if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'].includes(mimeType)) return undefined
   const detected = detectedImageMimeType(imageBase64)
   if (!detected) return undefined
-  return { imageBase64, mimeType, detectedMimeType: detected, originalFilename: typeof file.originalFilename === 'string' && file.originalFilename.trim() ? file.originalFilename.trim().slice(0, 255) : '未命名文件', fileSize: Math.floor((imageBase64.length * 3) / 4) - (imageBase64.endsWith('==') ? 2 : imageBase64.endsWith('=') ? 1 : 0) }
+  const contentFingerprint = createHash('sha256').update(Buffer.from(imageBase64, 'base64')).digest('hex')
+  return { imageBase64, mimeType, detectedMimeType: detected, originalFilename: typeof file.originalFilename === 'string' && file.originalFilename.trim() ? file.originalFilename.trim().slice(0, 255) : '未命名文件', fileSize: Math.floor((imageBase64.length * 3) / 4) - (imageBase64.endsWith('==') ? 2 : imageBase64.endsWith('=') ? 1 : 0), contentFingerprint }
 }
 
 export interface AuditService {
@@ -411,6 +414,7 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
           await markItemProcessing(identity.id, scope)
           try {
             const extraction = await extractAuditImage({ imageBase64: item.validated!.imageBase64, mimeType: item.validated!.detectedMimeType, originalFilename: item.validated!.originalFilename, role: identity.inputRole })
+            setExtractionContentFingerprint(extraction, item.validated!.contentFingerprint)
             await saveItemExtraction(identity.id, extraction, scope)
             extractions.push(extraction)
           } catch (error) {

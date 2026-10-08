@@ -8,6 +8,7 @@ import sharp from 'sharp'
 import { MAX_AUDIT_IMAGE_BYTES, MAX_IMAGE_BASE64_LENGTH } from '../src/app.ts'
 import { createTestApp } from './helpers/testApp.mts'
 import { readAuditImage } from '../src/auditImageStorage.ts'
+import { evidenceSourceKey } from '../src/auditFieldValidation.ts'
 
 const successfulAudit = {
   success: true,
@@ -54,6 +55,38 @@ test('validates task mode and file roles before creating a task', async () => {
     strictEqual(accepted.json().fileCount, 1)
     strictEqual((recorded[0] as { files: unknown[] }).files.length, 1)
     await new Promise(resolve => setTimeout(resolve, 0)); strictEqual(events.at(-1), 'complete:passed')
+  } finally { await app.close() }
+})
+
+test('task uploads mark byte-identical images as the same evidence source without changing extraction DTOs', async () => {
+  let observedKeys: string[] = []
+  let serializedExtraction = ''
+  const app = await createTestApp({
+    checkDatabase: async () => true,
+    audit: {
+      audit: async () => successfulAudit,
+      extractAuditImage: async input => ({ source: input.originalFilename, role: input.role, fields: { productName: { status: 'not_found' }, specification: { status: 'not_found' }, shelfLife: { status: 'not_found' }, batchCode: { status: 'not_found' }, barcodeText: { status: 'not_found' } }, fullText: '', unreadableAreas: [] }),
+      reviewAuditExtractions: async input => {
+        observedKeys = input.extractions.map((item, index) => evidenceSourceKey(item, index))
+        serializedExtraction = JSON.stringify(input.extractions[0])
+        return { violations: [], suggestions: [], overallStatus: 'passed', coreChecksComplete: true, checks: [], summary: 'ok' }
+      },
+    },
+    history: {
+      record: async () => ({ id: 'legacy', batchId: 'legacy' }),
+      recordTask: async input => ({ id: 'batch-fingerprint', batchId: 'batch-fingerprint', items: input.files.map((file, inputIndex) => ({ id: `item-${inputIndex}`, inputRole: file.inputRole, inputIndex })) }),
+      markTaskProcessing: async () => {}, markItemProcessing: async () => {}, saveItemExtraction: async () => {}, completeTask: async () => {}, failTask: async () => {}, failTaskAndRemainingItems: async () => {},
+      list: async options => ({ items: [], total: 0, ...options }), get: async () => null,
+    },
+  })
+  try {
+    const identical = taskFile('front.png')
+    const response = await app.inject({ method: 'POST', url: '/api/audits', payload: { auditMode: 'document', salesChannel: 'unspecified', referenceFiles: [identical, { ...identical, originalFilename: 'renamed-copy.png' }], packageFiles: [] } })
+    strictEqual(response.statusCode, 202)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    strictEqual(observedKeys.length, 2)
+    strictEqual(observedKeys[0], observedKeys[1])
+    strictEqual(serializedExtraction.includes('contentFingerprint'), false)
   } finally { await app.close() }
 })
 

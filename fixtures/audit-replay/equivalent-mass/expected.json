@@ -1,0 +1,43 @@
+{
+  "input": {
+    "auditMode": "comparison",
+    "salesChannel": "online",
+    "extractions": [
+      {
+        "source": "reference/front.png",
+        "role": "reference",
+        "fields": {
+          "productName": { "status": "not_found" },
+          "specification": { "status": "found", "value": "500g" },
+          "shelfLife": { "status": "not_found" },
+          "batchCode": { "status": "not_found" },
+          "barcodeText": { "status": "not_found" }
+        },
+        "fullText": "500g",
+        "unreadableAreas": []
+      },
+      {
+        "source": "packaging/front.png",
+        "role": "package",
+        "fields": {
+          "productName": { "status": "not_found" },
+          "specification": { "status": "found", "value": "500克" },
+          "shelfLife": { "status": "not_found" },
+          "batchCode": { "status": "not_found" },
+          "barcodeText": { "status": "not_found" }
+        },
+        "fullText": "500克",
+        "unreadableAreas": []
+      }
+    ]
+  },
+  "aiReview": {
+    "coreChecksComplete": true,
+    "checks": [],
+    "summary": "synthetic replay"
+  },
+  "expected": {
+    "overallStatus": "passed",
+    "scoreStatus": "passed"
+  }
+}

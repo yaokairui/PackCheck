@@ -37,9 +37,9 @@ export interface StructuredAuditStatusInput {
 
 export function calculateOverallStatus(input: StructuredAuditStatusInput): AuditOverallStatus {
   const checks = input.checks ?? []
-  if (checks.some(check => check.severity === 'blocking')) return 'blocked'
+  if (checks.some(check => check.severity === 'blocking' && check.verificationStatus === 'confirmed' && check.category !== 'unreadable' && !check.unreadable)) return 'blocked'
   if (input.coreChecksComplete !== true) return 'needs_review'
-  if (checks.some(check => check.severity === 'review' || check.verificationStatus === 'needs_review' || check.unreadable)) {
+  if (checks.some(check => check.severity === 'review' || check.verificationStatus === 'needs_review' || check.unreadable || (check.severity === 'blocking' && (check.verificationStatus !== 'confirmed' || check.category === 'unreadable')))) {
     return 'needs_review'
   }
   return 'passed'

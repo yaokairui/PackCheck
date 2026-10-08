@@ -42,6 +42,13 @@ describe('calculateAuditScore', () => {
     strictEqual(suggestions.deductions.suggestion, 6); strictEqual(suggestions.score, 94); strictEqual(suggestions.overallStatus, 'passed')
   })
 
+  it('scores unconfirmed blocking labels as uncertainty rather than blocking', () => {
+    const result = calculateAuditScore(base({ checks: [{ severity: 'blocking', verificationStatus: 'needs_review', issue: '无法确认' }], overallStatus: 'needs_review' }))
+    strictEqual(result.counts.blocking, 0)
+    strictEqual(result.counts.uncertainty, 1)
+    strictEqual(result.deductions.blocking, 0)
+  })
+
   it('scores the reported review-plus-suggestion examples with the uncertainty cap', () => {
     const first = calculateAuditScore(base({ checks: [review('r1'), review('r2'), suggestion('s1'), suggestion('s2')], overallStatus: 'needs_review' }))
     strictEqual(first.rawScore, 86); strictEqual(first.score, 79)
@@ -60,6 +67,20 @@ describe('calculateAuditScore', () => {
     strictEqual(scored.deduplication.groups.find(group => group.merged.length > 0)?.merged.length, 1)
   })
 
+  it('keeps the strongest final severity when duplicate checks arrive weaker-first', () => {
+    const baseCheck = { category: 'field_mismatch' as const, field: 'specification', expected: '600g', actual: '500g', issue: '净含量不一致' }
+    const result = calculateAuditScore(base({
+      checks: [
+        { ...baseCheck, severity: 'review', verificationStatus: 'needs_review' },
+        { ...baseCheck, severity: 'blocking', verificationStatus: 'confirmed' },
+      ],
+      overallStatus: 'blocked',
+    }))
+    strictEqual(result.effectiveChecks[0].severity, 'blocking')
+    strictEqual(result.counts.blocking, 1)
+    strictEqual(result.counts.uncertainty, 0)
+  })
+
   it('does not score legacy results or results missing explicit core completion', () => {
     strictEqual(isScoreableAuditResult(parseAuditResult({ violations: [], suggestions: [] })), false)
     strictEqual(isScoreableAuditResult(parseAuditResult({ checks: [], overallStatus: 'needs_review' })), false)
@@ -71,5 +92,14 @@ describe('calculateAuditScore', () => {
     strictEqual(result.rawScore, 100)
     strictEqual(result.score, 79)
     strictEqual(result.overallStatus, 'needs_review')
+  })
+
+  it('derives score status from final checks instead of trusting a mismatched caller status', () => {
+    const blocked = calculateAuditScore(base({ checks: [blocking()], overallStatus: 'passed' }))
+    strictEqual(blocked.overallStatus, 'blocked')
+    strictEqual(blocked.score, 59)
+    const passed = calculateAuditScore(base({ checks: [], overallStatus: 'blocked' }))
+    strictEqual(passed.overallStatus, 'passed')
+    strictEqual(passed.score, 100)
   })
 })

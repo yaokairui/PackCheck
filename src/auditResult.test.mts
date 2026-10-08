@@ -18,6 +18,11 @@ describe('calculateOverallStatus', () => {
     strictEqual(calculateOverallStatus({ coreChecksComplete: true, checks: [{ severity: 'suggestion', verificationStatus: 'confirmed', unreadable: true }] }), 'needs_review')
   })
 
+  it('never turns an unconfirmed or unreadable blocking label into a blocked result', () => {
+    strictEqual(calculateOverallStatus({ coreChecksComplete: true, checks: [{ severity: 'blocking', verificationStatus: 'needs_review' }] }), 'needs_review')
+    strictEqual(calculateOverallStatus({ coreChecksComplete: true, checks: [{ severity: 'blocking', verificationStatus: 'confirmed', unreadable: true }] }), 'needs_review')
+  })
+
   it('blocks when a check is blocking even if the model says passed', () => {
     strictEqual(calculateOverallStatus({
       overallStatus: 'passed',
@@ -120,5 +125,18 @@ describe('parseAuditResult', () => {
     deepStrictEqual(result.violations, [])
     deepStrictEqual(result.suggestions, [])
     strictEqual(result.correctedText, undefined)
+  })
+
+  it('parses legacy checks without verification metadata and preserves legacy score payloads', () => {
+    const result = parseAuditResult({
+      overallStatus: 'blocked',
+      coreChecksComplete: true,
+      checks: [{ category: 'field_mismatch', field: 'specification', severity: 'blocking', issue: '旧版规格差异' }],
+      score: { scoreVersion: 'v1', score: 55 },
+    })
+
+    strictEqual(result.checks?.[0]?.verificationStatus, 'needs_review')
+    strictEqual(result.overallStatus, 'needs_review')
+    strictEqual((result.score as { scoreVersion?: string })?.scoreVersion, 'v1')
   })
 })
